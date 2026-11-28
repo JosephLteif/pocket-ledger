@@ -1692,6 +1692,8 @@ private struct ImportWizardReviewList: View {
                     .foregroundStyle(.secondary)
             }
             if draft.duplicateTransactionIDs.isEmpty,
+               context.suspiciousTransactionIDs.isEmpty,
+               draft.result?.warnings.isEmpty != false,
                currencyConflictCount == 0,
                (draft.result?.skippedRows ?? 0) == 0 {
                 Label("No unresolved exceptions found.", systemImage: "checkmark.circle")

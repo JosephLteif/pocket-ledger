@@ -180,6 +180,7 @@ struct LoansView: View {
                                     )
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(filter == item ? [.isSelected] : [])
                         }
                     }
                     .padding(.vertical, 3)

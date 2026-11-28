@@ -111,6 +111,7 @@ private struct ExchangeRateEditor: View {
     @State private var quoteCurrency: LedgerCurrency
     @State private var rateText: String
     @State private var errorMessage: String?
+    @State private var rateToReplace: ExchangeRate?
 
     init(store: LedgerStore, existingRate: ExchangeRate?) {
         _store = ObservedObject(wrappedValue: store)
@@ -126,20 +127,25 @@ private struct ExchangeRateEditor: View {
         NavigationStack {
             Form {
                 Section("Rate") {
-                    Picker("Base currency", selection: clearingRateWhenChanging($baseCurrency)) {
-                        ForEach(LedgerCurrency.allCases) { currency in
-                            Text("\(currency.rawValue) · \(currency.displayName)").tag(currency)
+                    if existingRate != nil {
+                        LabeledContent("Base currency", value: baseCurrency.rawValue)
+                        LabeledContent("Quote currency", value: quoteCurrency.rawValue)
+                    } else {
+                        Picker("Base currency", selection: clearingRateWhenChanging($baseCurrency)) {
+                            ForEach(LedgerCurrency.allCases) { currency in
+                                Text("\(currency.rawValue) · \(currency.displayName)").tag(currency)
+                            }
                         }
-                    }
 
-                    Picker("Quote currency", selection: clearingRateWhenChanging($quoteCurrency)) {
-                        ForEach(LedgerCurrency.allCases) { currency in
-                            Text("\(currency.rawValue) · \(currency.displayName)").tag(currency)
+                        Picker("Quote currency", selection: clearingRateWhenChanging($quoteCurrency)) {
+                            ForEach(LedgerCurrency.allCases) { currency in
+                                Text("\(currency.rawValue) · \(currency.displayName)").tag(currency)
+                            }
                         }
-                    }
 
-                    Button(action: swapCurrencies) {
-                        Label("Swap currencies", systemImage: "arrow.up.arrow.down")
+                        Button(action: swapCurrencies) {
+                            Label("Swap currencies", systemImage: "arrow.up.arrow.down")
+                        }
                     }
 
                     TextField("Quote units per base unit", text: $rateText)
@@ -186,6 +192,20 @@ private struct ExchangeRateEditor: View {
                 Button("OK") { errorMessage = nil }
             } message: {
                 Text(errorMessage ?? "")
+            }
+            .confirmationDialog(
+                "Replace saved exchange rate?",
+                isPresented: Binding(
+                    get: { rateToReplace != nil },
+                    set: { if !$0 { rateToReplace = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: rateToReplace
+            ) { rate in
+                Button("Replace saved rate", role: .destructive) { save(rate) }
+                Button("Cancel", role: .cancel) {}
+            } message: { rate in
+                Text("A rate for \(rate.baseCurrency.rawValue) and \(rate.quoteCurrency.rawValue) is already saved. This changes the default for new transactions using this pair.")
             }
         }
     }
@@ -256,14 +276,20 @@ private struct ExchangeRateEditor: View {
             return
         }
 
-        let saved = store.upsertExchangeRate(
-            ExchangeRate(
-                baseCurrency: baseCurrency,
-                quoteCurrency: quoteCurrency,
-                quoteUnitsPerBaseUnit: parsedRate
-            )
+        let rate = ExchangeRate(
+            baseCurrency: baseCurrency,
+            quoteCurrency: quoteCurrency,
+            quoteUnitsPerBaseUnit: parsedRate
         )
-        guard saved else {
+        if existingRate == nil, store.exchangeRate(base: baseCurrency, quote: quoteCurrency) != nil {
+            rateToReplace = rate
+        } else {
+            save(rate)
+        }
+    }
+
+    private func save(_ rate: ExchangeRate) {
+        guard store.upsertExchangeRate(rate) else {
             errorMessage = store.lastActionStatus ?? "The exchange rate could not be saved."
             return
         }

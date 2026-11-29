@@ -57,8 +57,11 @@ struct BudgetsView: View {
                         .padding(.horizontal, 20)
                         .pocketGroupedSurface(cornerRadius: 20)
                     } else {
-                        ForEach(budgetSummaries) { summary in
-                            budgetCard(summary)
+                        let now = Date.now
+                        let interval = Calendar.current.dateInterval(of: .month, for: now)
+                            ?? DateInterval(start: now, duration: 0)
+                        budgetCards(budgetSummaries, interval: interval, spent: \.spent, categoryID: { $0.budget.categoryID }) { summary, title in
+                            currentBudgetRow(summary, title: title)
                         }
                     }
                 }
@@ -172,10 +175,16 @@ struct BudgetsView: View {
         if budgets.isEmpty {
             ContentUnavailableView("No budgets for this month", systemImage: "chart.bar.doc.horizontal")
         } else {
-            ForEach(budgets) { budget in
+            let categoryIDsByPath = Dictionary(grouping: store.ledgerIndex.categoryPathsByID.keys) {
+                store.ledgerIndex.categoryPath(for: $0)
+            }
+            budgetCards(budgets, interval: interval, spent: \.spent, categoryID: { budget in
+                guard let matches = categoryIDsByPath[budget.categoryPath], matches.count == 1 else { return nil }
+                return matches.first
+            }) { budget, title in
                 VStack(alignment: .leading, spacing: 12) {
                     budgetProgress(
-                        categoryPath: budget.categoryPath,
+                        categoryPath: title ?? budget.categoryPath,
                         spent: budget.spent,
                         allowance: budget.allowance,
                         monthlyLimit: budget.monthlyLimit
@@ -190,20 +199,45 @@ struct BudgetsView: View {
                         .accessibilityLabel("Edit limit for \(budget.categoryPath)")
                     }
                 }
-                .padding(16)
-                .pocketGroupedSurface(cornerRadius: 20)
-                .overlay { RoundedRectangle(cornerRadius: 20).stroke(PocketLedgerTheme.divider, lineWidth: 1) }
             }
         }
     }
 
-    private func budgetCard(_ summary: DashboardBudgetSnapshot) -> some View {
+    private func budgetCards<Row: Identifiable, Content: View>(
+        _ rows: [Row],
+        interval: DateInterval,
+        spent: KeyPath<Row, Money>,
+        categoryID: (Row) -> UUID?,
+        @ViewBuilder content: @escaping (Row, String?) -> Content
+    ) -> some View {
+        let index = store.ledgerIndex
+        let entries = rows.map { row in
+            let ancestors = categoryID(row).flatMap { index.categoryAncestorsByID[$0] } ?? []
+            return (row, Array(ancestors.reversed())[...])
+        }
+        let groups = BudgetCategoryGroup<Row>.make(entries, spent: spent)
+
+        return ForEach(groups) { group in
+            BudgetCategoryRows(
+                group: group,
+                index: index,
+                interval: interval,
+                isRevealed: areBalancesRevealed,
+                content: content
+            )
+            .padding(16)
+            .pocketGroupedSurface(cornerRadius: 20)
+            .overlay { RoundedRectangle(cornerRadius: 20).stroke(PocketLedgerTheme.divider, lineWidth: 1) }
+        }
+    }
+
+    private func currentBudgetRow(_ summary: DashboardBudgetSnapshot, title: String?) -> some View {
         let budget = summary.budget
         let projectedOver = summary.isProjectedOver
 
         return VStack(alignment: .leading, spacing: 12) {
             budgetProgress(
-                categoryPath: summary.categoryPath,
+                categoryPath: title ?? summary.categoryPath,
                 spent: summary.spent,
                 allowance: summary.allowance,
                 monthlyLimit: budget.limit(for: .now),
@@ -244,9 +278,6 @@ struct BudgetsView: View {
                 .accessibilityLabel("Delete budget")
             }
         }
-        .padding(16)
-        .pocketGroupedSurface(cornerRadius: 20)
-        .overlay { RoundedRectangle(cornerRadius: 20).stroke(PocketLedgerTheme.divider, lineWidth: 1) }
     }
 
     @ViewBuilder
@@ -308,6 +339,94 @@ struct BudgetsView: View {
             data: store.data,
             index: store.ledgerIndex
         )
+    }
+}
+
+private struct BudgetCategoryGroup<Row: Identifiable>: Identifiable {
+    enum ID: Hashable {
+        case category(UUID)
+        case row(Row.ID)
+    }
+
+    let id: ID
+    let rows: [Row]
+    let children: [Self]
+    let currencies: [LedgerCurrency]
+
+    static func make(_ entries: [(row: Row, path: ArraySlice<UUID>)], spent: KeyPath<Row, Money>) -> [Self] {
+        func groupID(for entry: (row: Row, path: ArraySlice<UUID>)) -> ID {
+            entry.path.first.map(ID.category) ?? .row(entry.row.id)
+        }
+
+        let groups = Dictionary(grouping: entries, by: groupID)
+        var seen: Set<ID> = []
+        return entries.compactMap { entry in
+            let id = groupID(for: entry)
+            guard seen.insert(id).inserted, let members = groups[id] else { return nil }
+            let rows = members.filter { $0.path.count <= 1 }.map { $0.row }
+            let descendants = members.filter { $0.path.count > 1 }.map { ($0.row, $0.path.dropFirst()) }
+            let currencies = Set(members.map { $0.row[keyPath: spent].currency })
+            return Self(
+                id: id,
+                rows: rows,
+                children: make(descendants, spent: spent),
+                currencies: LedgerCurrency.allCases.filter(currencies.contains)
+            )
+        }
+    }
+}
+
+private struct BudgetCategoryRows<Row: Identifiable, Content: View>: View {
+    let group: BudgetCategoryGroup<Row>
+    let index: LedgerIndex
+    let interval: DateInterval
+    let isRevealed: Bool
+    var isNested = false
+    let content: (Row, String?) -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if case let .category(categoryID) = group.id, !group.children.isEmpty {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(index.categoryName(for: categoryID))
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 3) {
+                        ForEach(group.currencies) { currency in
+                            let total = index.categorySpent(categoryID, currency: currency, interval: interval)
+                            ProtectedAmountText(value: "\(total.formatted) spent", isRevealed: isRevealed)
+                                .font(.subheadline.weight(.semibold).monospacedDigit())
+                        }
+                    }
+                }
+            }
+
+            ForEach(group.rows) { row in
+                content(row, rowTitle)
+            }
+
+            ForEach(group.children) { child in
+                VStack(alignment: .leading, spacing: 12) {
+                    Divider()
+                    BudgetCategoryRows(
+                        group: child,
+                        index: index,
+                        interval: interval,
+                        isRevealed: isRevealed,
+                        isNested: true,
+                        content: content
+                    )
+                    .padding(.leading, 8)
+                }
+            }
+        }
+    }
+
+    private var rowTitle: String? {
+        if !group.children.isEmpty { return "Category limit" }
+        guard isNested, case let .category(categoryID) = group.id else { return nil }
+        return index.categoryName(for: categoryID)
     }
 }
 

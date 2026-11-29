@@ -320,8 +320,17 @@ struct LedgerIndex {
         interval: DateInterval,
         calendar: Calendar = .current
     ) -> Money {
+        categorySpent(budget.categoryID, currency: budget.currency, interval: interval, calendar: calendar)
+    }
+
+    func categorySpent(
+        _ categoryID: UUID,
+        currency: LedgerCurrency,
+        interval: DateInterval,
+        calendar: Calendar = .current
+    ) -> Money {
         let budgetCategoryIDs = Set(categoriesByID.keys.filter {
-            categoryMatches($0, selectedCategoryID: budget.categoryID)
+            categoryMatches($0, selectedCategoryID: categoryID)
         })
 
         guard let month = calendar.dateInterval(of: .month, for: interval.start),
@@ -333,7 +342,7 @@ struct LedgerIndex {
                         && interval.contains($0.date)
                 }
                 .reduce(Int64.zero) { total, transaction in
-                    let amounts = expenseAmountsByCategory(transaction, currency: budget.currency)
+                    let amounts = expenseAmountsByCategory(transaction, currency: currency)
                     let categoryTotal = amounts.reduce(Int64.zero) { subtotal, amount in
                         guard let categoryID = amount.key,
                               budgetCategoryIDs.contains(categoryID) else {
@@ -343,19 +352,19 @@ struct LedgerIndex {
                     }
                     return total + categoryTotal
                 }
-            return Money(currency: budget.currency, minorUnits: total)
+            return Money(currency: currency, minorUnits: total)
         }
 
         let total = budgetCategoryIDs.reduce(Int64.zero) { total, categoryID in
             total + dataForMonth(
                 month.start,
                 categoryID: categoryID,
-                currency: budget.currency,
+                currency: currency,
                 calendar: calendar
             )
         }
         return Money(
-            currency: budget.currency,
+            currency: currency,
             minorUnits: total
         )
     }

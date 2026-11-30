@@ -1235,6 +1235,18 @@ struct MetricsTransactionDetailView: View {
                             )
                             metadataSection(transaction)
                             if transaction.loanFundingMethod == .expenseSplit {
+                                ForEach(transaction.expenseLoanAllocations) { allocation in
+                                    if let loan = store.loan(with: allocation.loanID) {
+                                        NavigationLink {
+                                            LoanDetailView(store: store, loanID: loan.id, showsCloseButton: true)
+                                        } label: {
+                                            Label(
+                                                "Loan to \(loan.counterparty)",
+                                                systemImage: "person.crop.circle"
+                                            )
+                                        }
+                                    }
+                                }
                                 ForEach(transaction.attachmentIDs, id: \.self) { id in
                                     if let attachment = store.data.attachments.first(where: { $0.id == id }) {
                                         Button {
@@ -1367,18 +1379,18 @@ struct MetricsTransactionDetailView: View {
             detailRow("Type", transaction.kind.displayName)
 
             if transaction.loanFundingMethod == .expenseSplit,
-               let principal = transaction.loanPrincipalAmount,
                let paid = transaction.outflows.first?.money,
                let expense = financeExpenseSplitRemainder(
                    payment: paid,
-                   principal: principal,
+                   principals: transaction.expenseLoanAllocations.map(\.amount),
                    refunds: transaction.inflows,
                    exchangeRate: transaction.exchangeRate
                ) {
                 detailRow("Expense portion", expense.formatted, isFinancialAmount: true)
-                detailRow("Loan portion", principal.formatted, isFinancialAmount: true)
-                if let borrower = transaction.loanID.flatMap({ store.loan(with: $0) }) {
-                    detailRow("Borrower", borrower.counterparty)
+                ForEach(transaction.expenseLoanAllocations) { allocation in
+                    if let loan = store.loan(with: allocation.loanID) {
+                        detailRow("Loan to \(loan.counterparty)", allocation.amount.formatted, isFinancialAmount: true)
+                    }
                 }
             }
             if let amountDue = transaction.amountDue {

@@ -345,7 +345,7 @@ final class LedgerStore: ObservableObject {
             lastActionStatus = "Transaction not found"
             return false
         }
-        guard data.transactions[index].loanID == nil else {
+        guard !data.transactions[index].hasLoanActivity else {
             lastActionStatus = "Edit loan activity from the loan details."
             return false
         }
@@ -359,7 +359,7 @@ final class LedgerStore: ObservableObject {
 
     @discardableResult
     func deleteTransaction(id: UUID) -> Bool {
-        guard !data.transactions.contains(where: { $0.id == id && $0.loanID != nil }) else {
+        guard !data.transactions.contains(where: { $0.id == id && $0.hasLoanActivity }) else {
             lastActionStatus = "Remove loan activity from the loan details."
             return false
         }
@@ -421,7 +421,7 @@ final class LedgerStore: ObservableObject {
         var updatedIDs: Set<UUID> = []
         for index in updated.transactions.indices where ids.contains(updated.transactions[index].id) {
             let transaction = updated.transactions[index]
-            guard transaction.loanID == nil, !linkedIDs.contains(transaction.id),
+            guard !transaction.hasLoanActivity, !linkedIDs.contains(transaction.id),
                   replaceSplitCategories || !hasDistinctPaymentCategories(transaction) else { continue }
             updated.transactions[index].categoryID = categoryID
             for movementIndex in updated.transactions[index].outflows.indices {
@@ -455,7 +455,7 @@ final class LedgerStore: ObservableObject {
         var updatedIDs: Set<UUID> = []
         for index in updated.transactions.indices where ids.contains(updated.transactions[index].id) {
             var transaction = updated.transactions[index]
-            guard transaction.loanID == nil, !linkedIDs.contains(transaction.id) else { continue }
+            guard !transaction.hasLoanActivity, !linkedIDs.contains(transaction.id) else { continue }
             guard transaction.outflows.count + transaction.inflows.count == 1 else { continue }
 
             if let movementIndex = transaction.outflows.indices.first,
@@ -487,7 +487,7 @@ final class LedgerStore: ObservableObject {
     func deleteTransactions(ids: Set<UUID>) -> Bool {
         var updated = data
         let originalCount = updated.transactions.count
-        updated.transactions.removeAll { ids.contains($0.id) && $0.loanID == nil }
+        updated.transactions.removeAll { ids.contains($0.id) && !$0.hasLoanActivity }
         guard updated.transactions.count != originalCount else {
             lastActionStatus = "No transactions selected"
             return false
@@ -504,7 +504,7 @@ final class LedgerStore: ObservableObject {
             lastActionStatus = "Transaction not found"
             return false
         }
-        guard transaction.loanID == nil else {
+        guard !transaction.hasLoanActivity else {
             lastActionStatus = "Duplicate loan activity from the loan details."
             return false
         }
@@ -863,6 +863,51 @@ final class LedgerStore: ObservableObject {
     }
 
     @discardableResult
+    func addLoans(
+        _ loans: [Loan],
+        fundingTransaction: LedgerTransaction,
+        replacingExistingExpense: Bool = false
+    ) -> Bool {
+        let loanIDs = Set(loans.map(\.id))
+        let allocationIDs = Set(fundingTransaction.expenseLoanAllocations.map(\.loanID))
+        guard !loans.isEmpty,
+              loanIDs.count == loans.count,
+              !loanIDs.contains(where: { id in data.loans.contains { $0.id == id } }),
+              loans.allSatisfy({
+                  $0.legacyAccountID == nil
+                      && $0.startedAt <= .now
+                      && $0.fundingTransactionID == fundingTransaction.id
+              }),
+              fundingTransaction.loanFundingMethod == .expenseSplit,
+              fundingTransaction.loanID == nil,
+              fundingTransaction.loanActivity == .funding,
+              allocationIDs == loanIDs else {
+            lastActionStatus = "The expense loan allocations are invalid."
+            return false
+        }
+
+        var updated = data
+        updated.loans.append(contentsOf: loans)
+        if replacingExistingExpense {
+            guard let index = updated.transactions.firstIndex(where: {
+                $0.id == fundingTransaction.id && $0.kind == .expense && !$0.hasLoanActivity
+            }) else {
+                lastActionStatus = "The original expense is unavailable or already linked to a loan."
+                return false
+            }
+            updated.transactions[index] = fundingTransaction
+        } else {
+            updated.transactions.append(fundingTransaction)
+        }
+        guard FinanceTransactionValidator.validate(fundingTransaction, in: updated) == nil,
+              FinanceDataValidator.validate(updated) == nil else {
+            lastActionStatus = "The expense and loans could not be saved. Check the payment and loan amounts."
+            return false
+        }
+        return persist(updated, successMessage: "Expense and loans saved")
+    }
+
+    @discardableResult
     func updateLoan(_ loan: Loan) -> Bool {
         guard let index = data.loans.firstIndex(where: { $0.id == loan.id }) else {
             lastActionStatus = "Loan not found"
@@ -883,7 +928,9 @@ final class LedgerStore: ObservableObject {
               data.loans[loanIndex].resolvedAt == nil,
               let fundingID = data.loans[loanIndex].fundingTransactionID,
               let transactionIndex = data.transactions.firstIndex(where: {
-                  $0.id == fundingID && $0.loanID == loanID && $0.loanFundingMethod == .expenseSplit
+                  $0.id == fundingID
+                      && $0.loanFundingMethod == .expenseSplit
+                      && $0.expenseLoanAllocations.contains { $0.loanID == loanID }
               }) else {
             lastActionStatus = "Only an open expense loan with no payments can be removed."
             return false
@@ -891,10 +938,20 @@ final class LedgerStore: ObservableObject {
 
         var updated = data
         updated.loans.remove(at: loanIndex)
-        updated.transactions[transactionIndex].loanID = nil
-        updated.transactions[transactionIndex].loanActivity = nil
-        updated.transactions[transactionIndex].loanFundingMethod = nil
-        updated.transactions[transactionIndex].loanPrincipalAmount = nil
+        if updated.transactions[transactionIndex].loanFundingAllocations.isEmpty {
+            updated.transactions[transactionIndex].loanID = nil
+            updated.transactions[transactionIndex].loanActivity = nil
+            updated.transactions[transactionIndex].loanFundingMethod = nil
+            updated.transactions[transactionIndex].loanPrincipalAmount = nil
+        } else {
+            updated.transactions[transactionIndex].loanFundingAllocations.removeAll {
+                $0.loanID == loanID
+            }
+            if updated.transactions[transactionIndex].loanFundingAllocations.isEmpty {
+                updated.transactions[transactionIndex].loanActivity = nil
+                updated.transactions[transactionIndex].loanFundingMethod = nil
+            }
+        }
         return persist(updated, successMessage: "Loan removed from expense")
     }
 
@@ -1342,9 +1399,15 @@ final class LedgerStore: ObservableObject {
             $0.settlementAccountID == id || $0.legacyAccountID == id
         }.map(\.id))
         affectedLoanIDs.formUnion(directlyLinkedTransactions.compactMap(\.loanID))
+        affectedLoanIDs.formUnion(directlyLinkedTransactions.flatMap {
+            $0.expenseLoanAllocations.map(\.loanID)
+        })
 
         let deletedTransactions = data.transactions.filter { transaction in
-            transaction.loanID.map(affectedLoanIDs.contains) == true
+            transaction.hasLoanActivity && (
+                transaction.loanID.map(affectedLoanIDs.contains) == true
+                    || !Set(transaction.expenseLoanAllocations.map(\.loanID)).isDisjoint(with: affectedLoanIDs)
+            )
                 || (transaction.outflows + transaction.inflows).contains { $0.accountID == id }
         }
         let deletedTransactionIDs = Set(deletedTransactions.map(\.id))

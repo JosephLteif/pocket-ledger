@@ -854,24 +854,48 @@ struct LedgerTransaction: Identifiable, Codable, Equatable {
     var loanActivity: LoanLedgerActivity?
     var loanFundingMethod: LoanFundingMethod?
     var loanPrincipalAmount: Money?
+    var loanFundingAllocations: [LoanFundingAllocation]
 
     func categoryID(for movement: MoneyMovement) -> UUID? {
         movement.categoryID ?? categoryID
     }
 
+    var expenseLoanAllocations: [LoanFundingAllocation] {
+        if !loanFundingAllocations.isEmpty {
+            return loanFundingAllocations
+        }
+        guard loanFundingMethod == .expenseSplit,
+              let loanID,
+              let loanPrincipalAmount else {
+            return []
+        }
+        return [LoanFundingAllocation(loanID: loanID, amount: loanPrincipalAmount)]
+    }
+
+    var hasLoanActivity: Bool {
+        loanID != nil
+            || loanPaymentID != nil
+            || loanActivity != nil
+            || loanFundingMethod != nil
+            || loanPrincipalAmount != nil
+            || !loanFundingAllocations.isEmpty
+    }
+
     var expenseOutflows: [MoneyMovement] {
         guard loanFundingMethod == .expenseSplit,
-              let principal = loanPrincipalAmount,
               outflows.count == 1,
               var payment = outflows.first,
-              payment.money.currency == principal.currency,
-              principal.minorUnits > 0,
-              principal.minorUnits < payment.money.minorUnits else {
+              let expense = financeExpenseSplitRemainder(
+                  payment: payment.money,
+                  principals: expenseLoanAllocations.map(\.amount),
+                  refunds: [],
+                  exchangeRate: exchangeRate
+              ) else {
             return outflows
         }
         payment.money = Money(
             currency: payment.money.currency,
-            minorUnits: payment.money.minorUnits - principal.minorUnits
+            minorUnits: expense.minorUnits
         )
         return [payment]
     }
@@ -892,7 +916,8 @@ struct LedgerTransaction: Identifiable, Codable, Equatable {
         loanPaymentID: UUID? = nil,
         loanActivity: LoanLedgerActivity? = nil,
         loanFundingMethod: LoanFundingMethod? = nil,
-        loanPrincipalAmount: Money? = nil
+        loanPrincipalAmount: Money? = nil,
+        loanFundingAllocations: [LoanFundingAllocation] = []
     ) {
         self.id = id
         self.date = date
@@ -910,6 +935,7 @@ struct LedgerTransaction: Identifiable, Codable, Equatable {
         self.loanActivity = loanActivity
         self.loanFundingMethod = loanFundingMethod
         self.loanPrincipalAmount = loanPrincipalAmount
+        self.loanFundingAllocations = loanFundingAllocations
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -929,6 +955,7 @@ struct LedgerTransaction: Identifiable, Codable, Equatable {
         case loanActivity
         case loanFundingMethod
         case loanPrincipalAmount
+        case loanFundingAllocations
     }
 
     init(from decoder: Decoder) throws {
@@ -949,6 +976,10 @@ struct LedgerTransaction: Identifiable, Codable, Equatable {
         loanActivity = try container.decodeIfPresent(LoanLedgerActivity.self, forKey: .loanActivity)
         loanFundingMethod = try container.decodeIfPresent(LoanFundingMethod.self, forKey: .loanFundingMethod)
         loanPrincipalAmount = try container.decodeIfPresent(Money.self, forKey: .loanPrincipalAmount)
+        loanFundingAllocations = try container.decodeIfPresent(
+            [LoanFundingAllocation].self,
+            forKey: .loanFundingAllocations
+        ) ?? []
     }
 
     func encode(to encoder: Encoder) throws {
@@ -969,6 +1000,7 @@ struct LedgerTransaction: Identifiable, Codable, Equatable {
         try container.encodeIfPresent(loanActivity, forKey: .loanActivity)
         try container.encodeIfPresent(loanFundingMethod, forKey: .loanFundingMethod)
         try container.encodeIfPresent(loanPrincipalAmount, forKey: .loanPrincipalAmount)
+        try container.encode(loanFundingAllocations, forKey: .loanFundingAllocations)
     }
 }
 
@@ -1002,6 +1034,13 @@ enum LoanFundingMethod: String, Codable, Hashable, Sendable {
     case cashMovement
     case expensePaidForBorrower
     case expenseSplit
+}
+
+struct LoanFundingAllocation: Codable, Equatable, Identifiable, Sendable {
+    let loanID: UUID
+    var amount: Money
+
+    var id: UUID { loanID }
 }
 
 struct LoanPayment: Identifiable, Codable, Equatable, Sendable {
@@ -1459,9 +1498,31 @@ func financeExpenseSplitRemainder(
     refunds: [MoneyMovement],
     exchangeRate: ExchangeRate?
 ) -> Money? {
-    guard payment.currency == principal.currency,
-          principal.minorUnits > 0, principal.minorUnits < payment.minorUnits else { return nil }
-    var remaining = payment.minorUnits - principal.minorUnits
+    financeExpenseSplitRemainder(
+        payment: payment,
+        principals: [principal],
+        refunds: refunds,
+        exchangeRate: exchangeRate
+    )
+}
+
+func financeExpenseSplitRemainder(
+    payment: Money,
+    principals: [Money],
+    refunds: [MoneyMovement],
+    exchangeRate: ExchangeRate?
+) -> Money? {
+    guard let currency = principals.first?.currency else { return nil }
+    var principalTotal: Int64 = 0
+    for principal in principals {
+        guard principal.currency == currency, principal.minorUnits > 0 else { return nil }
+        let (sum, overflow) = principalTotal.addingReportingOverflow(principal.minorUnits)
+        guard !overflow else { return nil }
+        principalTotal = sum
+    }
+    guard payment.currency == currency,
+          principalTotal > 0, principalTotal < payment.minorUnits else { return nil }
+    var remaining = payment.minorUnits - principalTotal
     for refund in refunds {
         guard let amount = financeConvertedMinorUnits(refund.money, to: payment.currency, using: exchangeRate),
               amount >= 0, amount < remaining else { return nil }

@@ -1331,7 +1331,7 @@ struct TransactionRow: View {
         )
         .accessibilityHint(isSelectionMode && canSelectTransaction
             ? "Toggles transaction selection"
-            : transaction.loanID != nil
+            : transaction.hasLoanActivity
                 ? "Opens loan details"
                 : "Opens transaction details")
         .accessibilityAddTraits(isSelectionMode && isSelected ? [.isSelected] : [])
@@ -1346,7 +1346,7 @@ struct TransactionRow: View {
             }
         }
         .sheet(isPresented: $isShowingLoanDetails) {
-            if let loanID = transaction.loanID {
+            if let loanID = linkedLoanID {
                 NavigationStack {
                     LoanDetailView(store: store, loanID: loanID, showsCloseButton: true)
                 }
@@ -1442,11 +1442,15 @@ struct TransactionRow: View {
         }
         if isSelectionMode && canSelectTransaction {
             onToggleSelection()
-        } else if !isSelectionMode, transaction.loanID != nil {
+        } else if !isSelectionMode, transaction.hasLoanActivity {
             isShowingLoanDetails = true
-        } else if !isSelectionMode, transaction.loanID == nil {
+        } else if !isSelectionMode {
             (onOpen ?? onEdit)()
         }
+    }
+
+    private var linkedLoanID: UUID? {
+        transaction.loanID ?? transaction.expenseLoanAllocations.first?.loanID
     }
 
     private func closeSwipeActions() {
@@ -1633,10 +1637,10 @@ struct TransactionRow: View {
     }
 
     private var canEditTransaction: Bool {
-        allowsActions && transaction.loanID == nil
+        allowsActions && !transaction.hasLoanActivity
     }
 
     private var canSelectTransaction: Bool {
-        transaction.loanID == nil
+        !transaction.hasLoanActivity
     }
 }

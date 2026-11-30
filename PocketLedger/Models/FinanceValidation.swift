@@ -45,7 +45,7 @@ enum FinanceTransactionValidationError: LocalizedError, Equatable {
         case .missingExchangeRate:
             return "Add an exchange rate for this cross-currency transaction."
         case .invalidLoanActivity:
-            return "Loan activity must match its loan and funding or payment entry."
+            return "Loan activity must match its linked loan and funding or payment entry."
         }
     }
 }
@@ -58,12 +58,7 @@ enum FinanceTransactionValidator {
         requireDistinctTransferAccounts: Bool = false
     ) -> FinanceTransactionValidationError? {
         let movements = transaction.outflows + transaction.inflows
-        let isLoanActivity = transaction.loanID != nil
-            || transaction.loanPaymentID != nil
-            || transaction.loanActivity != nil
-            || transaction.loanFundingMethod != nil
-            || transaction.loanPrincipalAmount != nil
-        if isLoanActivity, !isValidLoanActivity(transaction, in: data) {
+        if transaction.hasLoanActivity, !isValidLoanActivity(transaction, in: data) {
             return .invalidLoanActivity
         }
         guard !movements.isEmpty || transaction.loanFundingMethod == .expensePaidForBorrower else {
@@ -159,6 +154,9 @@ enum FinanceTransactionValidator {
         _ transaction: LedgerTransaction,
         in data: FinanceData
     ) -> Bool {
+        if transaction.loanFundingMethod == .expenseSplit {
+            return isValidExpenseLoanSplit(transaction, in: data)
+        }
         guard let loanID = transaction.loanID,
               let activity = transaction.loanActivity,
               let principalAmount = transaction.loanPrincipalAmount,
@@ -166,29 +164,6 @@ enum FinanceTransactionValidator {
               let loan = data.loans.first(where: { $0.id == loanID }),
               principalAmount.currency == loan.currency else {
             return false
-        }
-
-        if transaction.loanFundingMethod == .expenseSplit {
-            guard transaction.kind == .expense,
-                  activity == .funding,
-                  transaction.loanPaymentID == nil,
-                  loan.direction == .lent,
-                  loan.fundingTransactionID == transaction.id,
-                  loan.startedAt == transaction.date,
-                  loan.startingAmount == principalAmount,
-                  transaction.outflows.count == 1,
-                  let payment = transaction.outflows.first,
-                  payment.accountID == loan.settlementAccountID,
-                  let account = data.accounts.first(where: { $0.id == payment.accountID }),
-                  account.type == .cash || account.type == .bankAccount else {
-                return false
-            }
-            return financeExpenseSplitRemainder(
-                payment: payment.money,
-                principal: principalAmount,
-                refunds: transaction.inflows,
-                exchangeRate: transaction.exchangeRate
-            ) != nil
         }
 
         guard transaction.kind == .transfer,
@@ -249,6 +224,55 @@ enum FinanceTransactionValidator {
             return loan.direction == .lent
                 ? !transaction.inflows.isEmpty
                 : !transaction.outflows.isEmpty
+        }
+    }
+
+    private static func isValidExpenseLoanSplit(
+        _ transaction: LedgerTransaction,
+        in data: FinanceData
+    ) -> Bool {
+        let allocations = transaction.expenseLoanAllocations
+        guard transaction.kind == .expense,
+              transaction.loanActivity == .funding,
+              transaction.loanPaymentID == nil,
+              !allocations.isEmpty,
+              Set(allocations.map(\.loanID)).count == allocations.count,
+              transaction.outflows.count == 1,
+              let payment = transaction.outflows.first,
+              let account = data.accounts.first(where: { $0.id == payment.accountID }),
+              account.type == .cash || account.type == .bankAccount else {
+            return false
+        }
+
+        if transaction.loanFundingAllocations.isEmpty {
+            guard allocations.count == 1,
+                  transaction.loanID == allocations[0].loanID,
+                  transaction.loanPrincipalAmount == allocations[0].amount else {
+                return false
+            }
+        } else if transaction.loanID != nil || transaction.loanPrincipalAmount != nil {
+            return false
+        }
+
+        guard financeExpenseSplitRemainder(
+            payment: payment.money,
+            principals: allocations.map(\.amount),
+            refunds: transaction.inflows,
+            exchangeRate: transaction.exchangeRate
+        ) != nil else {
+            return false
+        }
+
+        return allocations.allSatisfy { allocation in
+            guard let loan = data.loans.first(where: { $0.id == allocation.loanID }) else {
+                return false
+            }
+            return loan.direction == .lent
+                && loan.currency == allocation.amount.currency
+                && loan.startingAmount == allocation.amount
+                && loan.startedAt == transaction.date
+                && loan.settlementAccountID == payment.accountID
+                && loan.fundingTransactionID == transaction.id
         }
     }
 }
@@ -449,10 +473,11 @@ enum FinanceDataValidator {
                 return .invalidLoan(loan.counterparty)
             }
             if let fundingTransactionID = loan.fundingTransactionID,
-               !data.transactions.contains(where: {
-                   $0.id == fundingTransactionID
-                       && $0.loanID == loan.id
-                       && $0.loanActivity == .funding
+               !data.transactions.contains(where: { transaction in
+                   transaction.id == fundingTransactionID
+                       && transaction.loanActivity == .funding
+                       && (transaction.loanID == loan.id
+                           || transaction.expenseLoanAllocations.contains { $0.loanID == loan.id })
                }) {
                 return .invalidLoan(loan.counterparty)
             }

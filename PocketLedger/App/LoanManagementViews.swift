@@ -3,6 +3,7 @@ import SwiftUI
 
 private enum LoanListFilter: String, CaseIterable, Identifiable {
     case all = "All"
+    case open = "Open"
     case lent = "Lent"
     case borrowed = "Borrowed"
     case dueSoon = "Due soon"
@@ -30,6 +31,7 @@ private extension LoanListFilter {
     func includes(_ loan: Loan) -> Bool {
         switch self {
         case .all: true
+        case .open: !loan.isSettled && loan.resolvedAt == nil
         case .lent: loan.direction == .lent && !loan.isSettled
         case .borrowed: loan.direction == .borrowed && !loan.isSettled
         case .dueSoon: loanStatus(for: loan) == "Due soon"
@@ -94,7 +96,11 @@ private func loanPersonGroups(in data: FinanceData) -> [LoanPersonGroup] {
             return LoanPersonGroup(
                 id: entry.key,
                 name: firstLoan.counterparty,
-                loans: entry.value
+                loans: entry.value.sorted {
+                    $0.startedAt == $1.startedAt
+                        ? $0.id.uuidString < $1.id.uuidString
+                        : $0.startedAt > $1.startedAt
+                }
             )
         }
         .sorted {
@@ -1514,7 +1520,7 @@ struct LoanDetailView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("The payment stays in your ledger and its full net amount counts as spending.")
+            Text("The loan amount will count as expense, and any other loans attached to the payment stay in place.")
         }
     }
 

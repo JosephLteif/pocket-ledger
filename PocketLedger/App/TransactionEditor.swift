@@ -17,6 +17,13 @@ private struct MovementDraft: Identifiable, Equatable {
     }
 }
 
+private struct ExpenseLoanDraft: Identifiable, Equatable {
+    let id = UUID()
+    var amount: String = ""
+    var counterparty: String = ""
+    var selectedCounterparty: String?
+}
+
 private enum TransactionValidationField: Hashable {
     case amount(UUID)
     case exchangeRate
@@ -87,10 +94,7 @@ private struct TransactionEditorSnapshot: Equatable {
     let amountDue: String
     let outflows: [MovementDraft]
     let inflows: [MovementDraft]
-    let includesLoan: Bool
-    let loanAmountText: String
-    let loanCounterparty: String
-    let selectedLoanCounterparty: String?
+    let expenseLoanDrafts: [ExpenseLoanDraft]
     let legacyRequestedChange: Money?
     let useCustomRate: Bool
     let rateBase: LedgerCurrency
@@ -231,10 +235,7 @@ struct TransactionEditor: View {
     @State private var amountDue = ""
     @State private var outflows: [MovementDraft]
     @State private var inflows: [MovementDraft] = []
-    @State private var includesLoan = false
-    @State private var loanAmountText = ""
-    @State private var loanCounterparty = ""
-    @State private var selectedLoanCounterparty: String?
+    @State private var expenseLoanDrafts: [ExpenseLoanDraft] = []
     @State private var legacyRequestedChange: Money?
     @State private var useCustomRate = true
     @State private var automaticTransferDestinationAmount: String?
@@ -660,7 +661,7 @@ struct TransactionEditor: View {
                 receivingMovementSection
                 exchangeRateSection
             }
-            if canAddExpenseLoan || includesLoan {
+            if canAddExpenseLoan || !expenseLoanDrafts.isEmpty {
                 expenseLoanSection
             }
             attachmentSection
@@ -912,57 +913,90 @@ struct TransactionEditor: View {
             return false
         }
         guard let editingTransactionID else { return true }
-        return !store.data.transactions.contains { $0.id == editingTransactionID && $0.loanID != nil }
+        return !store.data.transactions.contains { $0.id == editingTransactionID && $0.hasLoanActivity }
     }
 
     private var expenseLoanSection: some View {
         Section {
-            Toggle("Part of this payment was a loan", isOn: $includesLoan)
-            if includesLoan {
+            Toggle(
+                "Part of this payment was lent out",
+                isOn: Binding(
+                    get: { !expenseLoanDrafts.isEmpty },
+                    set: { includesLoan in
+                        if includesLoan, expenseLoanDrafts.isEmpty {
+                            expenseLoanDrafts.append(ExpenseLoanDraft())
+                        } else if !includesLoan {
+                            expenseLoanDrafts.removeAll()
+                        }
+                    }
+                )
+            )
+            if !expenseLoanDrafts.isEmpty {
                 let names = loanCounterpartyNames(in: store.data)
-                if !names.isEmpty {
-                    Picker("Borrower", selection: $selectedLoanCounterparty) {
-                        Text("New borrower").tag(nil as String?)
-                        ForEach(names, id: \.self) { name in
-                            Text(name).tag(Optional(name))
+                ForEach($expenseLoanDrafts) { $draft in
+                    VStack(alignment: .leading, spacing: 10) {
+                        if !names.isEmpty {
+                            Picker("Borrower", selection: $draft.selectedCounterparty) {
+                                Text("New borrower").tag(nil as String?)
+                                ForEach(names, id: \.self) { name in
+                                    Text(name).tag(Optional(name))
+                                }
+                            }
+                        }
+                        if draft.selectedCounterparty == nil {
+                            TextField("Borrower name", text: $draft.counterparty)
+                                .textContentType(.name)
+                        }
+                        if let payment = outflows.first {
+                            TextField("Loan amount (\(payment.currency.rawValue))", text: $draft.amount)
+                                .keyboardType(.decimalPad)
+                        }
+                        if expenseLoanDrafts.count > 1 {
+                            Button(role: .destructive) {
+                                expenseLoanDrafts.removeAll { $0.id == draft.id }
+                            } label: {
+                                Label("Remove loan", systemImage: "minus.circle")
+                            }
                         }
                     }
                 }
-                if selectedLoanCounterparty == nil {
-                    TextField("Borrower name", text: $loanCounterparty)
-                        .textContentType(.name)
+                Button {
+                    expenseLoanDrafts.append(ExpenseLoanDraft())
+                } label: {
+                    Label("Add another loan", systemImage: "plus.circle")
                 }
-                if let payment = outflows.first {
-                    TextField("Loan amount (\(payment.currency.rawValue))", text: $loanAmountText)
-                        .keyboardType(.decimalPad)
-                    if let paid = payment.positiveAmount, let principal = expenseLoanPrincipal,
-                       let refunds = parsedInflows,
-                       let expense = financeExpenseSplitRemainder(
-                           payment: paid,
-                           principal: principal,
-                           refunds: refunds,
-                           exchangeRate: appliedExchangeRate
-                       ) {
-                        LabeledContent("Expense portion", value: expense.formatted)
-                    }
+                if let payment = outflows.first?.positiveAmount,
+                   let principals = expenseLoanPrincipals,
+                   let refunds = parsedInflows,
+                   let expense = financeExpenseSplitRemainder(
+                       payment: payment,
+                       principals: principals,
+                       refunds: refunds,
+                       exchangeRate: appliedExchangeRate
+                   ) {
+                    LabeledContent("Expense portion", value: expense.formatted)
                 }
             }
         } header: {
-            Text("Loan")
+            Text("Loans")
         } footer: {
-            if includesLoan {
-                Text("Enter the full amount paid above. The loan portion is tracked under Loans.")
+            if !expenseLoanDrafts.isEmpty {
+                Text("Enter the full payment above. Each loan portion is tracked under Loans.")
             }
         }
     }
 
-    private var expenseLoanPrincipal: Money? {
+    private var expenseLoanPrincipals: [Money]? {
         guard let currency = outflows.first?.currency else { return nil }
-        return Money.parse(loanAmountText, currency: currency)
+        let principals = expenseLoanDrafts.compactMap {
+            Money.parse($0.amount, currency: currency)
+        }
+        return principals.count == expenseLoanDrafts.count ? principals : nil
     }
 
-    private var expenseLoanBorrower: String {
-        (selectedLoanCounterparty ?? loanCounterparty).trimmingCharacters(in: .whitespacesAndNewlines)
+    private func expenseLoanBorrower(for draft: ExpenseLoanDraft) -> String {
+        (draft.selectedCounterparty ?? draft.counterparty)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func removeLineButton(
@@ -1785,7 +1819,7 @@ struct TransactionEditor: View {
             }
         }
 
-        if includesLoan {
+        if !expenseLoanDrafts.isEmpty {
             guard canAddExpenseLoan else {
                 return ("Switch to an expense recorded now or turn off the loan.", nil)
             }
@@ -1797,19 +1831,20 @@ struct TransactionEditor: View {
                   account.type == .cash || account.type == .bankAccount else {
                 return ("Use one cash or bank payment to add a loan to this expense.", nil)
             }
-            guard !expenseLoanBorrower.isEmpty else {
-                return ("Choose or enter a borrower.", nil)
+            guard expenseLoanDrafts.allSatisfy({ !expenseLoanBorrower(for: $0).isEmpty }) else {
+                return ("Choose or enter a borrower for each loan.", nil)
             }
-            guard let principal = expenseLoanPrincipal, principal.minorUnits > 0 else {
-                return ("Enter a loan amount greater than zero.", nil)
+            guard let principals = expenseLoanPrincipals,
+                  principals.allSatisfy({ $0.minorUnits > 0 }) else {
+                return ("Enter a positive amount for each loan.", nil)
             }
             guard financeExpenseSplitRemainder(
                 payment: payment.money,
-                principal: principal,
+                principals: principals,
                 refunds: parsedInflows,
                 exchangeRate: appliedExchangeRate
             ) != nil else {
-                return ("Enter a loan amount smaller than the payment after returned money.", nil)
+                return ("The loans must total less than the payment after returned money.", nil)
             }
         }
 
@@ -1831,10 +1866,7 @@ struct TransactionEditor: View {
             amountDue: amountDue,
             outflows: outflows,
             inflows: inflows,
-            includesLoan: includesLoan,
-            loanAmountText: loanAmountText,
-            loanCounterparty: loanCounterparty,
-            selectedLoanCounterparty: selectedLoanCounterparty,
+            expenseLoanDrafts: expenseLoanDrafts,
             legacyRequestedChange: legacyRequestedChange,
             useCustomRate: useCustomRate,
             rateBase: rateBase,
@@ -2086,25 +2118,30 @@ struct TransactionEditor: View {
             }
         } else {
             let saved: Bool
-            if includesLoan, let principal = expenseLoanPrincipal, let payment = parsedOutflows.first {
-                let borrower = expenseLoanBorrower
-                let loan = Loan(
-                    counterparty: borrower,
-                    counterpartyContactID: loanContactID(for: borrower, in: store.data),
-                    description: trimmedNote.isEmpty ? nil : trimmedNote,
-                    direction: .lent,
-                    currency: principal.currency,
-                    startingAmount: principal,
-                    startedAt: date,
-                    settlementAccountID: payment.accountID,
-                    fundingTransactionID: transaction.id
-                )
-                transaction.loanID = loan.id
+            if !expenseLoanDrafts.isEmpty,
+               let principals = expenseLoanPrincipals,
+               let payment = parsedOutflows.first {
+                let loans = zip(expenseLoanDrafts, principals).map { draft, principal in
+                    let borrower = expenseLoanBorrower(for: draft)
+                    return Loan(
+                        counterparty: borrower,
+                        counterpartyContactID: loanContactID(for: borrower, in: store.data),
+                        description: trimmedNote.isEmpty ? nil : trimmedNote,
+                        direction: .lent,
+                        currency: principal.currency,
+                        startingAmount: principal,
+                        startedAt: date,
+                        settlementAccountID: payment.accountID,
+                        fundingTransactionID: transaction.id
+                    )
+                }
                 transaction.loanActivity = .funding
                 transaction.loanFundingMethod = .expenseSplit
-                transaction.loanPrincipalAmount = principal
-                saved = store.addLoan(
-                    loan,
+                transaction.loanFundingAllocations = loans.map {
+                    LoanFundingAllocation(loanID: $0.id, amount: $0.startingAmount)
+                }
+                saved = store.addLoans(
+                    loans,
                     fundingTransaction: transaction,
                     replacingExistingExpense: editingTransactionID != nil
                 )

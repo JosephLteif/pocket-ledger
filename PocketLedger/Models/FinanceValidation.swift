@@ -159,19 +159,44 @@ enum FinanceTransactionValidator {
         _ transaction: LedgerTransaction,
         in data: FinanceData
     ) -> Bool {
-        guard transaction.kind == .transfer,
-              let loanID = transaction.loanID,
+        guard let loanID = transaction.loanID,
               let activity = transaction.loanActivity,
               let principalAmount = transaction.loanPrincipalAmount,
               principalAmount.minorUnits > 0,
-              transaction.categoryID == nil,
-              transaction.amountDue == nil,
-              transaction.changeAdjustment == nil,
               let loan = data.loans.first(where: { $0.id == loanID }),
               principalAmount.currency == loan.currency else {
             return false
         }
 
+        if transaction.loanFundingMethod == .expenseSplit {
+            guard transaction.kind == .expense,
+                  activity == .funding,
+                  transaction.loanPaymentID == nil,
+                  loan.direction == .lent,
+                  loan.fundingTransactionID == transaction.id,
+                  loan.startedAt == transaction.date,
+                  loan.startingAmount == principalAmount,
+                  transaction.outflows.count == 1,
+                  let payment = transaction.outflows.first,
+                  payment.accountID == loan.settlementAccountID,
+                  let account = data.accounts.first(where: { $0.id == payment.accountID }),
+                  account.type == .cash || account.type == .bankAccount else {
+                return false
+            }
+            return financeExpenseSplitRemainder(
+                payment: payment.money,
+                principal: principalAmount,
+                refunds: transaction.inflows,
+                exchangeRate: transaction.exchangeRate
+            ) != nil
+        }
+
+        guard transaction.kind == .transfer,
+              transaction.categoryID == nil,
+              transaction.amountDue == nil,
+              transaction.changeAdjustment == nil else {
+            return false
+        }
         switch activity {
         case .funding:
             guard transaction.loanPaymentID == nil,

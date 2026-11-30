@@ -1527,7 +1527,9 @@ struct TransactionRow: View {
 
     private var rowSubtitle: String {
         let detail: String
-        if transaction.loanID != nil {
+        if transaction.loanFundingMethod == .expenseSplit {
+            detail = "Expense with loan"
+        } else if transaction.loanID != nil {
             detail = transaction.loanFundingMethod == .expensePaidForBorrower
                 ? "Expense paid for you"
                 : "Loan activity"
@@ -1549,7 +1551,7 @@ struct TransactionRow: View {
     }
 
     private var iconName: String {
-        if transaction.loanID != nil {
+        if transaction.loanID != nil && transaction.loanFundingMethod != .expenseSplit {
             return transaction.loanFundingMethod == .expensePaidForBorrower ? "receipt" : "banknote"
         }
         if transaction.categoryID != nil {

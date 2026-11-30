@@ -39,7 +39,7 @@ private extension LoanListFilter {
     }
 }
 
-private func loanCounterpartyNames(in data: FinanceData) -> [String] {
+func loanCounterpartyNames(in data: FinanceData) -> [String] {
     let names = (data.loanContacts.map(\.name) + data.loans.map(\.counterparty))
         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         .filter { !$0.isEmpty }
@@ -61,7 +61,7 @@ private func pastLoanCounterpartyNames(in data: FinanceData) -> [String] {
         .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
 }
 
-private func loanContactID(for counterparty: String, in data: FinanceData) -> UUID? {
+func loanContactID(for counterparty: String, in data: FinanceData) -> UUID? {
     data.loanContacts.first {
         $0.name.localizedCaseInsensitiveCompare(counterparty) == .orderedSame
     }?.id
@@ -1431,6 +1431,7 @@ struct LoanDetailView: View {
     @State private var settlementToUndoID: UUID?
     @State private var errorMessage: String?
     @State private var isConfirmingResolution = false
+    @State private var isConfirmingExpenseLoanRemoval = false
     @AppStorage(PocketLedgerTheme.balanceVisibilityKey) private var areBalancesRevealed = false
 
     init(store: LedgerStore, loanID: UUID, showsCloseButton: Bool = false) {
@@ -1499,6 +1500,22 @@ struct LoanDetailView: View {
         } message: {
             Text("This removes the settlement from all linked loans and reverses its account movements.")
         }
+        .confirmationDialog(
+            "Remove the loan from this expense?",
+            isPresented: $isConfirmingExpenseLoanRemoval,
+            titleVisibility: .visible
+        ) {
+            Button("Remove loan", role: .destructive) {
+                if store.removeLoanFromExpense(loanID: loanID) {
+                    dismiss()
+                } else {
+                    errorMessage = store.lastActionStatus ?? "The loan could not be removed."
+                }
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("The payment stays in your ledger and its full net amount counts as spending.")
+        }
     }
 
     private func detail(_ loan: Loan) -> some View {
@@ -1565,13 +1582,29 @@ struct LoanDetailView: View {
                         }
                         if let transactionID = loan.fundingTransactionID,
                            let fundingTransaction = store.data.transactions.first(where: { $0.id == transactionID }),
-                           fundingTransaction.loanFundingMethod == .expensePaidForBorrower {
-                            LabeledContent("Paid on your behalf") {
+                           fundingTransaction.loanFundingMethod == .expenseSplit
+                            || fundingTransaction.loanFundingMethod == .expensePaidForBorrower {
+                            let isExpenseSplit = fundingTransaction.loanFundingMethod == .expenseSplit
+                            LabeledContent(isExpenseSplit ? "Loan portion" : "Paid on your behalf") {
                                 ProtectedAmountText(
                                     value: loan.startingAmount.formatted,
                                     isRevealed: areBalancesRevealed
                                 )
                                     .font(.subheadline.weight(.semibold).monospacedDigit())
+                            }
+                            if isExpenseSplit {
+                                NavigationLink("View expense") {
+                                    MetricsTransactionDetailView(
+                                        store: store,
+                                        security: security,
+                                        transactionID: transactionID
+                                    )
+                                }
+                                if loan.payments.isEmpty, loan.resolvedAt == nil {
+                                    Button("Remove loan from expense", role: .destructive) {
+                                        isConfirmingExpenseLoanRemoval = true
+                                    }
+                                }
                             }
                         } else if let funding = originalFunding(for: loan) {
                             LabeledContent(loan.direction == .lent ? "Amount given" : "Amount received") {

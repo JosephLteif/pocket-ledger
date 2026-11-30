@@ -816,7 +816,11 @@ final class LedgerStore: ObservableObject {
     }
 
     @discardableResult
-    func addLoan(_ loan: Loan, fundingTransaction: LedgerTransaction) -> Bool {
+    func addLoan(
+        _ loan: Loan,
+        fundingTransaction: LedgerTransaction,
+        replacingExistingExpense: Bool = false
+    ) -> Bool {
         guard !data.loans.contains(where: { $0.id == loan.id }),
               loan.legacyAccountID == nil,
               loan.startedAt <= .now,
@@ -828,12 +832,34 @@ final class LedgerStore: ObservableObject {
 
         var updated = data
         updated.loans.append(loan)
-        updated.transactions.append(fundingTransaction)
+        if replacingExistingExpense {
+            guard fundingTransaction.loanFundingMethod == .expenseSplit,
+                  let index = updated.transactions.firstIndex(where: {
+                      $0.id == fundingTransaction.id && $0.kind == .expense && $0.loanID == nil
+                  }) else {
+                lastActionStatus = "The original expense is unavailable or already linked to a loan."
+                return false
+            }
+            updated.transactions[index] = fundingTransaction
+        } else {
+            updated.transactions.append(fundingTransaction)
+        }
+        if fundingTransaction.loanFundingMethod == .expenseSplit,
+           let error = FinanceTransactionValidator.validate(
+               fundingTransaction,
+               in: updated,
+               allowArchivedReferences: replacingExistingExpense
+           ) {
+            lastActionStatus = error.localizedDescription
+            return false
+        }
         guard FinanceDataValidator.validate(updated) == nil else {
             lastActionStatus = "The loan could not be saved. Check its amount and funding account."
             return false
         }
-        return persist(updated, successMessage: "Loan added")
+        return persist(updated, successMessage: fundingTransaction.loanFundingMethod == .expenseSplit
+            ? "Expense and loan saved"
+            : "Loan added")
     }
 
     @discardableResult
@@ -849,6 +875,27 @@ final class LedgerStore: ObservableObject {
             return false
         }
         return persist(updated, successMessage: "Loan updated")
+    }
+
+    func removeLoanFromExpense(loanID: UUID) -> Bool {
+        guard let loanIndex = data.loans.firstIndex(where: { $0.id == loanID }),
+              data.loans[loanIndex].payments.isEmpty,
+              data.loans[loanIndex].resolvedAt == nil,
+              let fundingID = data.loans[loanIndex].fundingTransactionID,
+              let transactionIndex = data.transactions.firstIndex(where: {
+                  $0.id == fundingID && $0.loanID == loanID && $0.loanFundingMethod == .expenseSplit
+              }) else {
+            lastActionStatus = "Only an open expense loan with no payments can be removed."
+            return false
+        }
+
+        var updated = data
+        updated.loans.remove(at: loanIndex)
+        updated.transactions[transactionIndex].loanID = nil
+        updated.transactions[transactionIndex].loanActivity = nil
+        updated.transactions[transactionIndex].loanFundingMethod = nil
+        updated.transactions[transactionIndex].loanPrincipalAmount = nil
+        return persist(updated, successMessage: "Loan removed from expense")
     }
 
     @discardableResult

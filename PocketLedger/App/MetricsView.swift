@@ -1209,6 +1209,7 @@ struct MetricsTransactionDetailView: View {
     let transactionID: UUID
 
     @State private var editingTransaction: LedgerTransaction?
+    @State private var previewAttachment: LedgerAttachment?
     @AppStorage(PocketLedgerTheme.balanceVisibilityKey) private var areBalancesRevealed = false
 
     private var transaction: LedgerTransaction? {
@@ -1233,6 +1234,17 @@ struct MetricsTransactionDetailView: View {
                                 tint: PocketLedgerTheme.income
                             )
                             metadataSection(transaction)
+                            if transaction.loanFundingMethod == .expenseSplit {
+                                ForEach(transaction.attachmentIDs, id: \.self) { id in
+                                    if let attachment = store.data.attachments.first(where: { $0.id == id }) {
+                                        Button {
+                                            previewAttachment = attachment
+                                        } label: {
+                                            Label(attachment.fileName, systemImage: "paperclip")
+                                        }
+                                    }
+                                }
+                            }
                         }
                         .padding(.horizontal, PocketLedgerTheme.screenHorizontalPadding)
                         .padding(.top, 12)
@@ -1248,18 +1260,28 @@ struct MetricsTransactionDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             PocketLedgerToolbar(security: security) {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Edit", systemImage: "pencil") {
-                        editingTransaction = transaction
+                if let transaction, transaction.loanFundingMethod != .expenseSplit {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Edit", systemImage: "pencil") {
+                            editingTransaction = transaction
+                        }
+                        .accessibilityIdentifier("metrics-transaction-edit")
                     }
-                    .disabled(transaction == nil)
-                    .accessibilityIdentifier("metrics-transaction-edit")
                 }
             }
         }
         .sheet(item: $editingTransaction) { transaction in
             TransactionEditor(store: store, transaction: transaction)
                 .modifier(FinancialAmountEditorCover(security: security))
+        }
+        .sheet(item: $previewAttachment) { attachment in
+            NavigationStack {
+                AttachmentPreviewView(
+                    fileName: attachment.fileName,
+                    contentType: attachment.contentType,
+                    url: store.attachmentURL(for: attachment.id)
+                )
+            }
         }
     }
 
@@ -1344,6 +1366,21 @@ struct MetricsTransactionDetailView: View {
             detailRow("Category", store.ledgerIndex.categoryPath(for: transaction.categoryID))
             detailRow("Type", transaction.kind.displayName)
 
+            if transaction.loanFundingMethod == .expenseSplit,
+               let principal = transaction.loanPrincipalAmount,
+               let paid = transaction.outflows.first?.money,
+               let expense = financeExpenseSplitRemainder(
+                   payment: paid,
+                   principal: principal,
+                   refunds: transaction.inflows,
+                   exchangeRate: transaction.exchangeRate
+               ) {
+                detailRow("Expense portion", expense.formatted, isFinancialAmount: true)
+                detailRow("Loan portion", principal.formatted, isFinancialAmount: true)
+                if let borrower = transaction.loanID.flatMap({ store.loan(with: $0) }) {
+                    detailRow("Borrower", borrower.counterparty)
+                }
+            }
             if let amountDue = transaction.amountDue {
                 detailRow("Bill total", amountDue.formatted, isFinancialAmount: true)
             }

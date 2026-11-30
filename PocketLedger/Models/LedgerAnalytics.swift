@@ -452,7 +452,7 @@ struct LedgerIndex {
         let refundCategoryID = transaction.categoryID
             ?? transaction.outflows.first.flatMap { transaction.categoryID(for: $0) }
 
-        for movement in transaction.outflows {
+        for movement in transaction.expenseOutflows {
             let categoryID = transaction.categoryID(for: movement)
             guard categoryIsIncluded(
                     categoryID,

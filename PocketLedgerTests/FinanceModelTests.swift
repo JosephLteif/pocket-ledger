@@ -569,6 +569,74 @@ final class FinanceModelTests: XCTestCase {
         XCTAssertTrue(data.transactions.allSatisfy { $0.kind == .transfer })
     }
 
+    func testExpenseLoanSplitKeepsOnePaymentAndExcludesPrincipalFromSpending() throws {
+        let date = Date(timeIntervalSince1970: 1_760_000_000)
+        let cash = Account(
+            name: "Cash",
+            type: .cash,
+            currency: .usd,
+            openingBalance: Money(currency: .usd, minorUnits: 15_000)
+        )
+        let category = LedgerCategory(name: "Dining")
+        let borrower = LoanContact(name: "Sam")
+        let transactionID = UUID()
+        let principal = Money(currency: .usd, minorUnits: 2_000)
+        let loan = Loan(
+            counterparty: borrower.name,
+            counterpartyContactID: borrower.id,
+            direction: .lent,
+            currency: .usd,
+            startingAmount: principal,
+            startedAt: date,
+            settlementAccountID: cash.id,
+            fundingTransactionID: transactionID
+        )
+        let transaction = LedgerTransaction(
+            id: transactionID,
+            date: date,
+            note: "Dinner",
+            kind: .expense,
+            categoryID: category.id,
+            outflows: [MoneyMovement(accountID: cash.id, money: Money(currency: .usd, minorUnits: 10_000))],
+            inflows: [],
+            loanID: loan.id,
+            loanActivity: .funding,
+            loanFundingMethod: .expenseSplit,
+            loanPrincipalAmount: principal
+        )
+        let budget = LedgerBudget(
+            categoryID: category.id,
+            currency: .usd,
+            monthlyLimit: Money(currency: .usd, minorUnits: 12_000),
+            startedAt: date
+        )
+        let data = FinanceData(
+            accounts: [cash],
+            categories: [category],
+            transactions: [transaction],
+            loans: [loan],
+            loanContacts: [borrower],
+            budgets: [budget]
+        )
+        let restored = try JSONDecoder().decode(FinanceData.self, from: JSONEncoder().encode(data))
+        XCTAssertEqual(restored.transactions, [transaction])
+        XCTAssertNil(FinanceDataValidator.validate(restored))
+
+        let index = LedgerIndex(data: restored)
+        let month = try XCTUnwrap(Calendar.current.dateInterval(of: .month, for: date))
+        XCTAssertEqual(index.balance(for: cash).minorUnits, 5_000)
+        XCTAssertEqual(index.lentLoanBalance(for: .usd), principal)
+        XCTAssertEqual(index.netExpenseAmount(transaction, currency: .usd), 8_000)
+        XCTAssertEqual(index.budgetSpent(budget, interval: month).minorUnits, 8_000)
+        XCTAssertEqual(financeBudgetSpent(budget, in: restored, interval: month).minorUnits, 8_000)
+
+        var invalid = restored
+        invalid.transactions[0].inflows = [
+            MoneyMovement(accountID: cash.id, money: Money(currency: .usd, minorUnits: 8_000))
+        ]
+        XCTAssertNotNil(FinanceDataValidator.validate(invalid))
+    }
+
     func testPartialAndFullLoanPaymentsKeepDueDateAndExchangeRateLinked() throws {
         let startDate = Date(timeIntervalSince1970: 1_760_000_000)
         let dueDate = Date(timeIntervalSince1970: 1_762_592_000)

@@ -859,6 +859,23 @@ struct LedgerTransaction: Identifiable, Codable, Equatable {
         movement.categoryID ?? categoryID
     }
 
+    var expenseOutflows: [MoneyMovement] {
+        guard loanFundingMethod == .expenseSplit,
+              let principal = loanPrincipalAmount,
+              outflows.count == 1,
+              var payment = outflows.first,
+              payment.money.currency == principal.currency,
+              principal.minorUnits > 0,
+              principal.minorUnits < payment.money.minorUnits else {
+            return outflows
+        }
+        payment.money = Money(
+            currency: payment.money.currency,
+            minorUnits: payment.money.minorUnits - principal.minorUnits
+        )
+        return [payment]
+    }
+
     init(
         id: UUID = UUID(),
         date: Date = .now,
@@ -984,6 +1001,7 @@ enum LoanLedgerActivity: String, Codable, Hashable, Sendable {
 enum LoanFundingMethod: String, Codable, Hashable, Sendable {
     case cashMovement
     case expensePaidForBorrower
+    case expenseSplit
 }
 
 struct LoanPayment: Identifiable, Codable, Equatable, Sendable {
@@ -1435,6 +1453,23 @@ func financeConvertedMinorUnits(
     return NSDecimalNumber(decimal: rounded).int64Value
 }
 
+func financeExpenseSplitRemainder(
+    payment: Money,
+    principal: Money,
+    refunds: [MoneyMovement],
+    exchangeRate: ExchangeRate?
+) -> Money? {
+    guard payment.currency == principal.currency,
+          principal.minorUnits > 0, principal.minorUnits < payment.minorUnits else { return nil }
+    var remaining = payment.minorUnits - principal.minorUnits
+    for refund in refunds {
+        guard let amount = financeConvertedMinorUnits(refund.money, to: payment.currency, using: exchangeRate),
+              amount >= 0, amount < remaining else { return nil }
+        remaining -= amount
+    }
+    return Money(currency: payment.currency, minorUnits: remaining)
+}
+
 func financeNetExpenseAmount(
     _ transaction: LedgerTransaction,
     currency: LedgerCurrency,
@@ -1472,7 +1507,7 @@ func financeNetExpenseAmount(
     }
 
     return max(
-        includedAmount(transaction.outflows, isRefund: false)
+        includedAmount(transaction.expenseOutflows, isRefund: false)
             - includedAmount(transaction.inflows, isRefund: true),
         0
     )

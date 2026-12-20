@@ -230,6 +230,10 @@ struct TransactionListSnapshot {
         ).showingPage(page, pageSize: pageSize, calendar: calendar)
     }
 
+    func hiddenSelection(in selectedIDs: Set<UUID>) -> Set<UUID> {
+        selectedIDs.subtracting(pageTransactions.lazy.map(\.id))
+    }
+
     func showingPage(
         _ page: Int,
         pageSize: Int,
@@ -272,7 +276,10 @@ struct TransactionsView: View {
     @State private var searchText: String
     @State private var customStartDate: Date
     @State private var customEndDate: Date
-    @State private var transactionPage = 0
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var visibleLimit = Self.batchSize
+    @State private var isReviewingSelection = false
+    @State private var showsAllTotals = false
     @State private var editingTransaction: LedgerTransaction?
     @State private var transactionToTemplate: LedgerTransaction?
     @State private var isPresentingBillScanner = false
@@ -294,7 +301,7 @@ struct TransactionsView: View {
     @State private var drilldownReportingCurrency: LedgerCurrency?
     @AppStorage(PocketLedgerTheme.balanceVisibilityKey) private var areBalancesRevealed = false
 
-    private let transactionsPerPage = 25
+    private static let batchSize = 25
 
     init(
         store: LedgerStore,
@@ -338,16 +345,10 @@ struct TransactionsView: View {
     var body: some View {
         List {
             screenSubtitle
-                .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 2, trailing: 16))
+                .font(.subheadline)
+                .foregroundStyle(PocketLedgerTheme.textSecondary)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
-
-            if isSelectingTransactions {
-                selectionToolbar
-                    .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 4, trailing: 16))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-            }
             if let bulkUpdateStatus {
                 HStack {
                     Text(bulkUpdateStatus)
@@ -397,10 +398,12 @@ struct TransactionsView: View {
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
 
-            transactionsSummary
-                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+            if !listSnapshot.filteredTransactions.isEmpty {
+                transactionsSummary
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
 
             if listSnapshot.filteredTransactions.isEmpty {
                 VStack(spacing: 8) {
@@ -533,50 +536,58 @@ struct TransactionsView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !deletedTransactionsForUndo.isEmpty {
-                undoBanner(for: deletedTransactionsForUndo)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            VStack(spacing: 6) {
+                if !deletedTransactionsForUndo.isEmpty {
+                    undoBanner(for: deletedTransactionsForUndo)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if isSelectingTransactions {
+                    selectionToolbar
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                }
             }
         }
         .onAppear(perform: refreshListSnapshot)
         .onChange(of: selectedFilter) { _, _ in
-            transactionPage = 0
+            visibleLimit = Self.batchSize
             refreshListSnapshot()
         }
         .onChange(of: selectedPeriod) { _, _ in
-            transactionPage = 0
+            visibleLimit = Self.batchSize
             refreshListSnapshot()
         }
         .onChange(of: customStartDate) { _, _ in
             if customStartDate > customEndDate {
                 customEndDate = customStartDate
             }
-            transactionPage = 0
+            visibleLimit = Self.batchSize
             refreshListSnapshot()
         }
         .onChange(of: customEndDate) { _, _ in
             if customEndDate < customStartDate {
                 customStartDate = customEndDate
             }
-            transactionPage = 0
+            visibleLimit = Self.batchSize
             refreshListSnapshot()
         }
         .onChange(of: selectedQuickFilter) { _, newValue in
             UserDefaults.standard.set(newValue.rawValue, forKey: Self.lastQuickFilterKey)
-            transactionPage = 0
+            visibleLimit = Self.batchSize
             refreshListSnapshot()
         }
         .onChange(of: searchText) { _, _ in
-            transactionPage = 0
+            visibleLimit = Self.batchSize
             refreshListSnapshot()
         }
         .onChange(of: areBalancesRevealed) { _, _ in refreshListSnapshot() }
-        .onChange(of: transactionPage) { _, _ in refreshListPage() }
         .onChange(of: store.ledgerRevision) { _, _ in
             refreshListSnapshot()
-            transactionPage = listSnapshot.displayedPage
+            if !selectedTransactionIDs.isEmpty {
+                selectedTransactionIDs.formIntersection(store.data.transactions.lazy.map(\.id))
+            }
         }
         .sheet(isPresented: $isPresentingBillScanner) {
             BillScannerView(store: store)
@@ -590,41 +601,75 @@ struct TransactionsView: View {
         }
     }
 
-    private var activeFilterSummary: String {
-        let kind = selectedQuickFilter != .none && selectedQuickFilter != .thisMonth
-            ? selectedQuickFilter.title
-            : selectedFilter.rawValue
-        let period = selectedPeriod == .custom
-            ? "\(customStartDate.formatted(date: .abbreviated, time: .omitted))–\(customEndDate.formatted(date: .abbreviated, time: .omitted))"
-            : selectedPeriod.rawValue
-        return "\(kind) · \(period)"
-    }
-
     private var filtersButton: some View {
-        Button {
-            isShowingFilters = true
-        } label: {
-            HStack(spacing: 10) {
-                Label("Filters", systemImage: "line.3.horizontal.decrease.circle")
-                    .font(.subheadline.weight(.semibold))
-                Spacer(minLength: 8)
-                Text(activeFilterSummary)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(PocketLedgerTheme.textSecondary)
-                    .lineLimit(1)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(PocketLedgerTheme.textTertiary)
+        VStack(alignment: .leading, spacing: 6) {
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading))
+                : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                Menu {
+                    ForEach(TransactionPeriod.allCases) { period in
+                        Button(period.rawValue) {
+                            selectedPeriod = period
+                            selectedQuickFilter = .none
+                            if period == .custom { isShowingFilters = true }
+                        }
+                    }
+                } label: {
+                    Label(selectedPeriod.rawValue, systemImage: "calendar")
+                }
+                Menu {
+                    ForEach(TransactionFilter.allCases) { filter in
+                        Button(filter.rawValue) {
+                            selectedFilter = filter
+                            selectedQuickFilter = .none
+                        }
+                    }
+                } label: {
+                    Label(selectedFilter == .all ? "All types" : selectedFilter.rawValue, systemImage: "chevron.down")
+                }
+                Button("Filters", systemImage: "line.3.horizontal.decrease.circle") {
+                    isShowingFilters = true
+                }
+                .labelStyle(.iconOnly)
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityIdentifier("transaction-filters")
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 11)
-            .pocketGlassSurface(cornerRadius: 13)
+            .buttonStyle(.borderless)
+            .font(.subheadline.weight(.medium))
+            if selectedPeriod == .custom {
+                Text("\(customStartDate.formatted(date: .abbreviated, time: .omitted)) – \(customEndDate.formatted(date: .abbreviated, time: .omitted))")
+                    .font(.caption)
+            }
+            if selectedQuickFilter == .needsReceipt || selectedQuickFilter == .cash {
+                Text(selectedQuickFilter.title).font(.caption)
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("transaction-filters")
         .sheet(isPresented: $isShowingFilters) {
             NavigationStack {
                 Form {
+                    Section("Filter preset") {
+                        Menu {
+                            ForEach(TransactionQuickFilter.allCases) { filter in
+                                Button {
+                                    applyQuickFilter(filter)
+                                } label: {
+                                    if selectedQuickFilter == filter {
+                                        Label(filter.title, systemImage: "checkmark")
+                                    } else {
+                                        Text(filter.title)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label(
+                                selectedQuickFilter == .none ? "Choose a preset" : "Preset: \(selectedQuickFilter.title)",
+                                systemImage: "line.3.horizontal.decrease.circle"
+                            )
+                        }
+                        .accessibilityIdentifier("transaction-saved-filter")
+                    }
+
                     Section("Type") {
                         Picker("Transactions", selection: Binding(
                             get: { selectedFilter },
@@ -659,27 +704,7 @@ struct TransactionsView: View {
                         }
                     }
 
-                    Section("Filter preset") {
-                        Menu {
-                            ForEach(TransactionQuickFilter.allCases) { filter in
-                                Button {
-                                    applyQuickFilter(filter)
-                                } label: {
-                                    if selectedQuickFilter == filter {
-                                        Label(filter.title, systemImage: "checkmark")
-                                    } else {
-                                        Text(filter.title)
-                                    }
-                                }
-                            }
-                        } label: {
-                            Label(
-                                selectedQuickFilter == .none ? "Choose a preset" : "Preset: \(selectedQuickFilter.title)",
-                                systemImage: "line.3.horizontal.decrease.circle"
-                            )
-                        }
-                        .accessibilityIdentifier("transaction-saved-filter")
-                    }
+                    Button("Clear filters and search", action: clearFiltersAndSearch)
                 }
                 .pocketListSurface()
                 .navigationTitle("Filters")
@@ -690,7 +715,7 @@ struct TransactionsView: View {
                     }
                 }
             }
-            .presentationDetents([.medium, .large])
+            .presentationDetents(selectedPeriod == .custom ? [.large] : [.medium, .large])
             .presentationDragIndicator(.visible)
         }
     }
@@ -745,49 +770,66 @@ struct TransactionsView: View {
     }
 
     private var selectionToolbar: some View {
-        HStack(spacing: 10) {
-            Text("\(selectedTransactionIDs.count) selected")
-                .font(.subheadline.weight(.semibold).monospacedDigit())
-                .foregroundStyle(PocketLedgerTheme.textSecondary)
-
-            Spacer()
-
-            Button {
-                pendingBulkCategoryID = nil
-                didChooseBulkCategory = false
-                isChoosingBulkCategory = true
-            } label: {
-                Label("Category", systemImage: "tag")
-            }
-            .buttonStyle(.borderless)
-            .disabled(selectedTransactionIDs.isEmpty)
-
-            Menu {
-                ForEach(store.activeAccounts) { account in
-                    Button("\(account.name) · \(account.currency.rawValue)", systemImage: account.type.systemImage) {
-                        applyBulkAccount(account.id)
-                    }
+        let hidden = listSnapshot.hiddenSelection(in: selectedTransactionIDs)
+        return VStack(spacing: 6) {
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading))
+                : AnyLayout(HStackLayout())
+            layout {
+                Text("\(selectedTransactionIDs.count) selected")
+                    .monospacedDigit()
+                if !hidden.isEmpty {
+                    Text("\(hidden.count) hidden")
+                        .foregroundStyle(PocketLedgerTheme.warning)
                 }
-            } label: {
-                Label("Account", systemImage: "wallet.pass")
+                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
+                Button("Review selected") { isReviewingSelection = true }
+                    .disabled(selectedTransactionIDs.isEmpty)
             }
-            .disabled(selectedTransactionIDs.isEmpty)
+            .font(.subheadline.weight(.semibold))
 
-            Button {
-                isShowingBulkDeleteConfirmation = true
-            } label: {
-                Image(systemName: "trash")
-                    .frame(width: 32, height: 32)
+            HStack {
+                Spacer()
+                Button {
+                    pendingBulkCategoryID = nil
+                    didChooseBulkCategory = false
+                    isChoosingBulkCategory = true
+                } label: {
+                    Label("Category", systemImage: "tag")
+                }
+                .buttonStyle(.borderless)
+                .disabled(selectedTransactionIDs.isEmpty)
+
+                Spacer()
+                Menu {
+                    ForEach(store.activeAccounts) { account in
+                        Button("\(account.name) · \(account.currency.rawValue)", systemImage: account.type.systemImage) {
+                            applyBulkAccount(account.id)
+                        }
+                    }
+                } label: {
+                    Label("Account", systemImage: "wallet.pass")
+                }
+                .disabled(selectedTransactionIDs.isEmpty)
+
+                Spacer()
+                Button {
+                    isShowingBulkDeleteConfirmation = true
+                } label: {
+                    Image(systemName: "trash")
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.glass)
+                .tint(PocketLedgerTheme.warning)
+                .disabled(selectedTransactionIDs.isEmpty)
+                .accessibilityLabel("Delete selected transactions")
+                Spacer()
             }
-            .buttonStyle(.glass)
-            .tint(PocketLedgerTheme.warning)
-            .disabled(selectedTransactionIDs.isEmpty)
-            .accessibilityLabel("Delete selected transactions")
         }
         .padding(12)
         .pocketGlassSurface(cornerRadius: 16, tint: PocketLedgerTheme.accent.opacity(0.08))
         .confirmationDialog(
-            "Delete selected transactions?",
+            hidden.isEmpty ? "Delete selected transactions?" : "Delete all selected transactions, including \(hidden.count) hidden?",
             isPresented: $isShowingBulkDeleteConfirmation,
             titleVisibility: .visible
         ) {
@@ -810,6 +852,30 @@ struct TransactionsView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Transaction selection tools")
         .accessibilityIdentifier("transaction-selection-toolbar")
+        .sheet(isPresented: $isReviewingSelection) {
+            NavigationStack {
+                List {
+                    if !hidden.isEmpty {
+                        Button("Deselect \(hidden.count) hidden") {
+                            selectedTransactionIDs.subtract(hidden)
+                        }
+                    }
+                    ForEach(store.ledgerIndex.sortedTransactions.filter { selectedTransactionIDs.contains($0.id) }) { transaction in
+                        transactionRow(for: transaction)
+                    }
+                }
+                .navigationTitle("Selected transactions")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { isReviewingSelection = false }
+                    }
+                }
+                .onChange(of: selectedTransactionIDs) { _, ids in
+                    if ids.isEmpty { isReviewingSelection = false }
+                }
+            }
+        }
     }
 
     private func undoBanner(for transactions: [LedgerTransaction]) -> some View {
@@ -826,21 +892,16 @@ struct TransactionsView: View {
         )
     }
 
+    @ViewBuilder
     private var screenSubtitle: some View {
-        let subtitle: String
         if let drilldownCategoryID {
             let currency = drilldownReportingCurrency.map { " · \($0.rawValue)" } ?? ""
-            subtitle = "Category · \(store.categoryPath(for: drilldownCategoryID))\(currency)"
+            Text("Category · \(store.categoryPath(for: drilldownCategoryID))\(currency)")
         } else if let drilldownAccountID {
             let accountName = store.account(with: drilldownAccountID)?.name ?? "Account"
             let currency = drilldownReportingCurrency.map { " · \($0.rawValue)" } ?? ""
-            subtitle = "Account · \(accountName)\(currency)"
-        } else {
-            subtitle = "Every inflow and outflow, in one place"
+            Text("Account · \(accountName)\(currency)")
         }
-        return Text(subtitle)
-            .font(.subheadline)
-            .foregroundStyle(PocketLedgerTheme.textSecondary)
     }
 
     private func toggleSelection(for transaction: LedgerTransaction) {
@@ -897,7 +958,7 @@ struct TransactionsView: View {
         selectedQuickFilter = filter
         selectedFilter = filter == .uncategorized ? .uncategorized : .all
         selectedPeriod = filter == .thisMonth ? .thisMonth : .all
-        transactionPage = 0
+        visibleLimit = Self.batchSize
     }
 
     private func refreshListSnapshot() {
@@ -909,20 +970,13 @@ struct TransactionsView: View {
             searchText: searchText,
             customStartDate: customStartDate,
             customEndDate: customEndDate,
-            page: transactionPage,
-            pageSize: transactionsPerPage,
+            page: 0,
+            pageSize: visibleLimit,
             categoryID: drilldownCategoryID,
             includesCategoryDescendants: drilldownIncludesCategoryDescendants,
             accountID: drilldownAccountID,
             reportingCurrency: drilldownReportingCurrency,
             includeAmountsInSearch: areBalancesRevealed
-        )
-    }
-
-    private func refreshListPage() {
-        listSnapshot = listSnapshot.showingPage(
-            transactionPage,
-            pageSize: transactionsPerPage
         )
     }
 
@@ -937,37 +991,25 @@ struct TransactionsView: View {
         drilldownReportingCurrency = nil
         customStartDate = Calendar.current.date(byAdding: .day, value: -30, to: .now) ?? .now
         customEndDate = .now
-        transactionPage = 0
+        visibleLimit = Self.batchSize
         refreshListSnapshot()
     }
 
     @ViewBuilder
     private var transactionPagination: some View {
-        if listSnapshot.pageCount > 1 {
-            HStack(spacing: 16) {
-                Button {
-                    transactionPage = max(0, listSnapshot.displayedPage - 1)
-                } label: {
-                    Label("Previous", systemImage: "chevron.left")
+        if listSnapshot.pageTransactions.count < listSnapshot.filteredTransactions.count {
+            Button("Show more transactions", action: loadMoreTransactions)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .onScrollVisibilityChange { visible in
+                    if visible { loadMoreTransactions() }
                 }
-                .disabled(listSnapshot.displayedPage == 0)
-
-                Text("Page \(listSnapshot.displayedPage + 1) of \(listSnapshot.pageCount)")
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(PocketLedgerTheme.textSecondary)
-
-                Button {
-                    transactionPage = min(listSnapshot.pageCount - 1, listSnapshot.displayedPage + 1)
-                } label: {
-                    Label("Next", systemImage: "chevron.right")
-                        .labelStyle(.titleAndIcon)
-                }
-                .disabled(listSnapshot.displayedPage == listSnapshot.pageCount - 1)
-            }
-            .font(.caption.weight(.semibold))
-            .frame(maxWidth: .infinity)
-            .padding(.top, 4)
         }
+    }
+
+    private func loadMoreTransactions() {
+        guard visibleLimit < listSnapshot.filteredTransactions.count else { return }
+        visibleLimit += Self.batchSize
+        listSnapshot = listSnapshot.showingPage(0, pageSize: visibleLimit)
     }
 
     private var transactionsSummary: some View {
@@ -986,32 +1028,34 @@ struct TransactionsView: View {
             totals = [("spent", listSnapshot.expenseTotals, PocketLedgerTheme.warning)]
         }
 
-        return VStack(alignment: .leading, spacing: 13) {
+        let currencies = drilldownReportingCurrency.map { [$0] } ?? LedgerCurrency.allCases
+        let used = currencies.filter { currency in
+            totals.contains { $0.1[currency, default: 0] != 0 }
+        }
+        let canCollapse = areBalancesRevealed && !used.isEmpty && used.count < currencies.count
+        let count = listSnapshot.filteredTransactions.count
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(selectedPeriod.rawValue)
-                        .font(.headline)
-                    Text("Filtered overview")
-                        .font(.caption)
-                        .foregroundStyle(PocketLedgerTheme.textSecondary)
-                }
-
-                Spacer()
-
-                Text("\(listSnapshot.filteredTransactions.count) \(listSnapshot.filteredTransactions.count == 1 ? "transaction" : "transactions")")
-                    .font(.caption.weight(.semibold))
+                Text("\(count) \(count == 1 ? "transaction" : "transactions")")
                     .foregroundStyle(PocketLedgerTheme.textSecondary)
+                Spacer()
+                if canCollapse {
+                    Button(showsAllTotals ? "Show used" : "All currencies") {
+                        showsAllTotals.toggle()
+                    }
+                    .buttonStyle(.borderless)
+                }
             }
-
+            .font(.caption)
             if selectedFilter == .transfer {
-                Text("Transfers move money between accounts and are excluded from income and expense totals.")
+                Text("Transfers are excluded from income and spending.")
                     .font(.caption)
                     .foregroundStyle(PocketLedgerTheme.textSecondary)
             } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 2), spacing: 10) {
-                    ForEach(totals.indices, id: \.self) { totalIndex in
-                        let total = totals[totalIndex]
-                    ForEach(drilldownReportingCurrency.map { [$0] } ?? LedgerCurrency.allCases) { currency in
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 260 : 138), spacing: 10)], spacing: 6) {
+                    ForEach(canCollapse && !showsAllTotals ? used : currencies) { currency in
+                        ForEach(totals.indices, id: \.self) { totalIndex in
+                            let total = totals[totalIndex]
                             transactionSummaryMetric(
                                 title: "\(currency.rawValue) \(total.0)",
                                 value: Money(currency: currency, minorUnits: total.1[currency] ?? 0).formatted,
@@ -1022,53 +1066,39 @@ struct TransactionsView: View {
                 }
             }
         }
-        .pocketCard()
     }
 
     private func transactionSummaryMetric(title: String, value: String, tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title.uppercased())
-                .font(.caption2.weight(.bold))
-                .tracking(0.5)
+            Text(title)
+                .font(.caption)
                 .foregroundStyle(PocketLedgerTheme.textTertiary)
             ProtectedAmountText(value: value, isRevealed: areBalancesRevealed)
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(tint)
-                .minimumScaleFactor(0.7)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(11)
-        .pocketGroupedSurface(cornerRadius: 14)
     }
 
     private func dayHeader(_ day: TransactionDay) -> some View {
         let totals = dayTotals(for: day)
 
-        return HStack(spacing: 11) {
-            VStack(spacing: 0) {
-                Text(day.date.formatted(.dateTime.day()))
-                    .font(.title3.weight(.bold))
-                Text(day.date.formatted(.dateTime.weekday(.abbreviated)))
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(PocketLedgerTheme.textSecondary)
-            }
-            .frame(width: 46, height: 46)
-            .pocketGlassSurface(cornerRadius: 13, tint: PocketLedgerTheme.surfaceElevated.opacity(0.22))
-
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading))
+            : AnyLayout(HStackLayout(spacing: 11))
+        return layout {
             VStack(alignment: .leading, spacing: 2) {
-                Text(day.date, style: .date)
+                Text(day.date.formatted(.dateTime.weekday(.abbreviated).month().day().year()))
                     .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
                 Text("\(day.transactions.count) \(day.transactions.count == 1 ? "transaction" : "transactions")")
                     .font(.caption)
                     .foregroundStyle(PocketLedgerTheme.textTertiary)
             }
 
-            Spacer(minLength: 8)
+            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 8) }
 
-            VStack(alignment: .trailing, spacing: 2) {
+            VStack(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
                 ForEach(totals, id: \.currency) { total in
                     ProtectedAmountText(
                         value: total.minorUnits > 0 ? "+ \(total.formatted)" : total.formatted,
@@ -1076,8 +1106,7 @@ struct TransactionsView: View {
                     )
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundStyle(PocketLedgerTheme.textSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -1185,6 +1214,7 @@ struct TransactionRow: View {
     @ObservedObject var store: LedgerStore
     @AppStorage(PocketLedgerTheme.balanceVisibilityKey) private var areBalancesRevealed = false
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isShowingDeleteConfirmation = false
     @State private var isShowingLoanDetails = false
     @State private var swipeOffset: CGFloat = 0
@@ -1462,7 +1492,10 @@ struct TransactionRow: View {
     }
 
     private var rowContent: some View {
-        HStack(spacing: 12) {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
             if isSelectionMode && canSelectTransaction {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
@@ -1479,11 +1512,11 @@ struct TransactionRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(transaction.note)
                     .font(.subheadline.weight(.semibold))
-                    .lineLimit(2)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 Text(displaySubtitle)
                     .font(.caption)
                     .foregroundStyle(PocketLedgerTheme.textSecondary)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
 
                 if let amountDue = transaction.amountDue {
                     ProtectedAmountText(
@@ -1492,14 +1525,14 @@ struct TransactionRow: View {
                     )
                         .font(.caption2)
                         .foregroundStyle(PocketLedgerTheme.textTertiary)
-                        .lineLimit(1)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 }
 
                 if areBalancesRevealed, let exchangeRate = transaction.exchangeRate {
                     Text(exchangeRate.displaySummary)
                         .font(.caption2)
                         .foregroundStyle(PocketLedgerTheme.textTertiary)
-                        .lineLimit(1)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                         .accessibilityLabel(exchangeRate.summary)
                 }
 
@@ -1512,17 +1545,18 @@ struct TransactionRow: View {
                     )
                         .font(.caption2)
                         .foregroundStyle(PocketLedgerTheme.warning)
-                        .lineLimit(1)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 }
             }
 
-            Spacer(minLength: 8)
+            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 8) }
 
             ProtectedAmountText(value: displayAmountText, isRevealed: areBalancesRevealed)
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(displayAmountColor)
-                .multilineTextAlignment(.trailing)
-                .lineLimit(2)
+                .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
         }
         .padding(.vertical, 11)
         .frame(minHeight: 72)

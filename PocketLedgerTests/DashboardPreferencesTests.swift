@@ -7,21 +7,21 @@ final class DashboardPreferencesTests: XCTestCase {
             DashboardPreferences.defaultPreferences.order,
             [
                 .balance,
-                .attention,
-                .upcoming,
-                .physicalAssetGain,
                 .monthSummary,
+                .attention,
+                .budgetPulse,
+                .upcoming,
                 .recentActivity,
+                .physicalAssetGain,
                 .accounts,
                 .loans,
                 .cashFlow,
-                .budgetPulse,
                 .storageStatus
             ]
         )
         XCTAssertEqual(
             DashboardPreferences.defaultPreferences.enabledWidgets,
-            [.balance, .attention, .physicalAssetGain, .monthSummary, .recentActivity]
+            [.balance, .monthSummary, .attention, .budgetPulse, .upcoming, .recentActivity, .physicalAssetGain]
         )
     }
 

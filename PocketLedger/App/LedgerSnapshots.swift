@@ -308,6 +308,7 @@ struct DashboardSnapshot {
     let activeAccounts: [Account]
     let includedAccountCount: Int
     let excludedAccountCount: Int
+    let monthIncome: [LedgerCurrency: Int64]
     let monthExpenses: [LedgerCurrency: Int64]
     let monthTransactionCount: Int
     let topCategoryID: UUID?
@@ -325,6 +326,7 @@ struct DashboardSnapshot {
             activeAccounts: [],
             includedAccountCount: 0,
             excludedAccountCount: 0,
+            monthIncome: [:],
             monthExpenses: [:],
             monthTransactionCount: 0,
             topCategoryID: nil,
@@ -399,11 +401,19 @@ struct DashboardSnapshot {
 
         let month = calendar.dateInterval(of: .month, for: date)
         var categoryCounts: [UUID: Int] = [:]
+        var monthIncome: [LedgerCurrency: Int64] = [:]
         var monthTransactionCount = 0
         for transaction in index.sortedTransactions where month.map({
             transaction.date >= $0.start && transaction.date < $0.end
         }) == true {
             monthTransactionCount += 1
+            if transaction.kind == .income {
+                for currency in LedgerCurrency.allCases {
+                    monthIncome[currency, default: 0] += index.movementTotal(
+                        transaction.inflows, currency: currency, exchangeRate: transaction.exchangeRate
+                    )
+                }
+            }
             guard transaction.kind == .expense,
                   index.transactionCategoryIncludedInTotals(transaction) else {
                 continue
@@ -419,6 +429,7 @@ struct DashboardSnapshot {
             activeAccounts: activeAccounts,
             includedAccountCount: includedAccountCount,
             excludedAccountCount: activeAccounts.count - includedAccountCount,
+            monthIncome: monthIncome,
             monthExpenses: index.monthlyExpenseTotals(for: date, calendar: calendar),
             monthTransactionCount: monthTransactionCount,
             topCategoryID: categoryCounts.max { lhs, rhs in

@@ -22,43 +22,18 @@ struct SetupWizardView: View {
         NavigationStack {
             Form {
                 Section {
-                    Label("A simple local ledger", systemImage: "wallet.pass.fill")
-                        .font(.title3.weight(.bold))
-
-                    Text("Start fresh with an account, or import an existing ledger below. You can also skip setup and finish later from More.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("Start fresh") {
-                    TextField("Account name", text: $accountName)
-                    Picker("Type", selection: $accountType) {
-                        ForEach(AccountType.allCases.filter {
-                            $0 != .loan
-                                && (proAccess.hasProAccess || !PocketLedgerTierPolicy.accountTypeRequiresPro($0))
-                        }) { type in
-                            Label(type.displayName, systemImage: type.systemImage).tag(type)
-                        }
+                    NavigationLink {
+                        accountForm
+                    } label: {
+                        Label("Create my first account", systemImage: "wallet.pass")
                     }
-                    CurrencyInputField("Opening balance", text: $openingBalance, currency: $currency)
-                }
-
-                Section("Import existing history") {
                     Button {
                         isShowingImport = true
                     } label: {
                         Label("Import existing history", systemImage: "square.and.arrow.down")
                     }
-                    Text("Review an export from another finance app before adding it to Pocket Ledger.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("Categories") {
-                    Toggle("Add starter categories", isOn: $addStarterCategories)
-                    Text("Food, Bills, Transport, and Shopping will be created as top-level categories.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                } footer: {
+                    Text("You can review imported entries before adding them.")
                 }
 
                 Section {
@@ -71,20 +46,46 @@ struct SetupWizardView: View {
             .pocketListSurface()
             .navigationTitle("Welcome to Pocket Ledger")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Create ledger", action: createLedger)
-                }
-            }
             .sheet(isPresented: $isShowingImport, onDismiss: finishSetupAfterImport) {
                 NavigationStack {
                     DataTransferView(store: store, isImportOnly: true)
                 }
             }
-            .alert("Setup could not be completed", isPresented: errorPresented) {
-                Button("OK") { errorMessage = nil }
-            } message: {
-                Text(errorMessage ?? "")
+        }
+    }
+
+    private var accountForm: some View {
+        Form {
+            Section("Start fresh") {
+                TextField("Account name", text: $accountName)
+                Picker("Type", selection: $accountType) {
+                    ForEach(AccountType.allCases.filter {
+                        $0 != .loan
+                            && (proAccess.hasProAccess || !PocketLedgerTierPolicy.accountTypeRequiresPro($0))
+                    }) { type in
+                        Label(type.displayName, systemImage: type.systemImage).tag(type)
+                    }
+                }
+                CurrencyInputField("Opening balance", text: $openingBalance, currency: $currency)
+            }
+
+            Section("Categories") {
+                Toggle("Add starter categories", isOn: $addStarterCategories)
+                Text("Food, Bills, Transport, and Shopping will be created as top-level categories.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .pocketListSurface()
+        .navigationTitle("First account")
+        .alert("Setup could not be completed", isPresented: errorPresented) {
+            Button("OK") { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
+        }
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Create ledger", action: createLedger)
             }
         }
     }

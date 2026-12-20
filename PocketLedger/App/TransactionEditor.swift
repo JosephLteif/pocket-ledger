@@ -258,6 +258,7 @@ struct TransactionEditor: View {
     @State private var errorMessage: String?
     @State private var fieldCorrection: TransactionFieldCorrection?
     @FocusState private var isRateFocused: Bool
+    @State private var showsExpenseOptions = false
     @State private var isShowingMoreDetails = false
     @State private var saveFeedbackTrigger = 0
     private let editingScheduleID: UUID?
@@ -626,8 +627,6 @@ struct TransactionEditor: View {
                     }
                 }
                 .pickerStyle(.menu)
-            } header: {
-                Text("Transaction type")
             }
 
             if assetCreatedNotice {
@@ -651,20 +650,47 @@ struct TransactionEditor: View {
                 }
             }
 
-            timingSection
-            detailsSection
             if kind == .expense {
                 expensePaymentsSection
                 moreDetailsSection
+                Section {
+                    if timing == .now {
+                        DatePicker("Date", selection: $date, displayedComponents: .date)
+                            .datePickerStyle(.compact)
+                            .id(date)
+                    }
+                    TextField("What was this for?", text: $note, axis: .vertical)
+                        .lineLimit(1...5)
+                }
+                attachmentSection
+                if showsExpenseOptions || timing == .scheduled || !inflows.isEmpty || !expenseLoanDrafts.isEmpty {
+                    timingSection
+                    Section {
+                        expenseReturnedMoneyDetails
+                    }
+                    if canAddExpenseLoan || !expenseLoanDrafts.isEmpty {
+                        expenseLoanSection
+                    }
+                } else {
+                    Section {
+                        Button("More options", systemImage: "slider.horizontal.3") {
+                            showsExpenseOptions = true
+                        }
+                    } footer: {
+                        Text("Schedule, record returned money or track a loan.")
+                    }
+                }
             } else {
+                timingSection
+                detailsSection
                 outgoingMovementSection
                 receivingMovementSection
                 exchangeRateSection
+                if !expenseLoanDrafts.isEmpty {
+                    expenseLoanSection
+                }
+                attachmentSection
             }
-            if canAddExpenseLoan || !expenseLoanDrafts.isEmpty {
-                expenseLoanSection
-            }
-            attachmentSection
         }
     }
 
@@ -745,7 +771,7 @@ struct TransactionEditor: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-            } else {
+            } else if kind != .expense {
                 DatePicker("Date", selection: $date, displayedComponents: .date)
                     .datePickerStyle(.compact)
                     .id(date)
@@ -754,14 +780,7 @@ struct TransactionEditor: View {
     }
 
     private var expensePaymentsSection: some View {
-        Section(
-            header: Text(outflows.count > 1 ? "Payment breakdown" : "Payment"),
-            footer: Text(outflows.isEmpty
-                         ? "Choose the account this purchase was paid from."
-                         : outflows.count > 1
-                            ? "These amounts combine into one purchase total. Each part can use a different account or currency."
-                            : "Add another part only if you paid from more than one account."),
-            content: {
+        Section {
             if outflows.isEmpty {
                 Button("Choose payment account") {
                     outflows.append(newMovementDraft)
@@ -795,9 +814,15 @@ struct TransactionEditor: View {
                 .font(.subheadline.weight(.semibold))
                 .buttonStyle(.borderless)
             }
-            Divider()
-            expenseReturnedMoneyDetails
-            })
+        } header: {
+            if outflows.count > 1 {
+                Text("Payment breakdown")
+            }
+        } footer: {
+            if outflows.count > 1 {
+                Text("Each part can use a different account, category or currency.")
+            }
+        }
     }
 
     private func expenseMovementRow(
@@ -811,11 +836,11 @@ struct TransactionEditor: View {
         onRemove: @escaping () -> Void
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                if showsRemoveButton {
+            if showsRemoveButton {
+                HStack {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
                     removeLineButton(
                         accessibilityLabel: removeAccessibilityLabel,
                         action: onRemove
@@ -861,7 +886,7 @@ struct TransactionEditor: View {
                     exchangeRateDetails
                         .padding(.vertical, 6)
                 } label: {
-                    Label("More details", systemImage: "slider.horizontal.3")
+                    Label("Exchange rate", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .id(TransactionValidationField.exchangeRate)
             }
@@ -1028,7 +1053,7 @@ struct TransactionEditor: View {
     @ViewBuilder
     private var attachmentSection: some View {
         if !isTemplateEditor && (timing == .now || scannedAttachment != nil || !addedAttachments.isEmpty) {
-            Section("Attachments") {
+            Section {
                 TransactionAttachmentRows(
                     attachments: attachments,
                     onPreview: { attachment in

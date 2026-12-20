@@ -2987,6 +2987,20 @@ final class FinanceModelTests: XCTestCase {
         XCTAssertEqual(allSnapshot.displayedPage, 1)
         XCTAssertEqual(allSnapshot.pageTransactions.count, 1)
 
+        let dashboard = DashboardSnapshot.make(
+            data: data, index: index, attentionItems: [], date: income.date
+        )
+        XCTAssertEqual(dashboard.monthIncome, allSnapshot.incomeTotals)
+        XCTAssertEqual(dashboard.monthExpenses, allSnapshot.expenseTotals)
+        let expanded = allSnapshot.showingPage(0, pageSize: 3)
+        let selection: Set<UUID> = [expense.id, income.id]
+        XCTAssertEqual(incomeSnapshot.hiddenSelection(in: selection), [expense.id])
+        XCTAssertEqual(allSnapshot.hiddenSelection(in: selection), [expense.id])
+        XCTAssertTrue(expanded.hiddenSelection(in: selection).isEmpty)
+        XCTAssertEqual(expanded.pageTransactions.map(\.id), [transfer.id, income.id, expense.id])
+        XCTAssertEqual(expanded.expenseTotals, allSnapshot.expenseTotals)
+        XCTAssertEqual(expanded.incomeTotals, allSnapshot.incomeTotals)
+
         let afterDelete = LedgerIndex(data: FinanceData(
             accounts: [account],
             categories: [],

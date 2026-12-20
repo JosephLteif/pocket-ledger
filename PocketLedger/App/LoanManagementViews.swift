@@ -743,29 +743,25 @@ private struct LoanPersonSettlementEditor: View {
                         )
                             .font(.subheadline.weight(.semibold).monospacedDigit())
                     }
-                    Text("Split all or part of this amount across accounts in \(currency.rawValue).")
+                    Text("Enter all or part of this amount in \(currency.rawValue).")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
 
-                Section("Settlement date") {
-                    DatePicker("Date", selection: $settlementDate, in: earliestSettlementDate...Date.now, displayedComponents: .date)
-                }
-
-                Section("Account splits") {
+                Section(accountSplits.count == 1 ? "Payment" : "Account splits") {
                     if eligibleAccounts.isEmpty {
                         Text("Add a cash or bank account in \(currency.rawValue) to record this settlement.")
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach($accountSplits) { $split in
                             VStack(alignment: .leading, spacing: 8) {
-                                Picker("Account", selection: $split.accountID) {
+                                CurrencyInputField("Amount", text: $split.amountText, currency: currency)
+                                Picker(netBalance > 0 ? "Receive into" : "Pay from", selection: $split.accountID) {
                                     Text("Choose account").tag(Optional<UUID>.none)
                                     ForEach(eligibleAccounts) { account in
                                         Text(account.name).tag(Optional(account.id))
                                     }
                                 }
-                                CurrencyInputField("Amount", text: $split.amountText, currency: currency)
                                 if accountSplits.count > 1 {
                                     Button("Remove split", role: .destructive) {
                                         accountSplits.removeAll { $0.id == split.id }
@@ -773,13 +769,14 @@ private struct LoanPersonSettlementEditor: View {
                                 }
                             }
                         }
-                        Button("Add another account") {
+                        Button(accountSplits.count == 1 ? "Split across accounts" : "Add another account") {
                             accountSplits.append(LoanSettlementSplitDraft(accountID: nil, amountText: ""))
                         }
-                        Text("Use cash or bank accounts in \(currency.rawValue).")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
                     }
+                }
+
+                Section("Settlement date") {
+                    DatePicker("Date", selection: $settlementDate, in: earliestSettlementDate...Date.now, displayedComponents: .date)
                 }
 
                 Section("Settlement preview") {

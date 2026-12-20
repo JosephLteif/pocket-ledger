@@ -27,6 +27,14 @@ final class DesignReviewScreenshots: XCTestCase {
         app.buttons["add-transaction-button"].tap()
         XCTAssertTrue(app.navigationBars["New transaction"].waitForExistence(timeout: 10))
         capture("05-expense-editor", app: app)
+        let options = app.buttons["More options"]
+        for _ in 0..<3 where !options.isHittable { app.swipeUp() }
+        XCTAssertTrue(options.isHittable)
+        options.tap()
+        let returnedMoney = app.buttons["Add returned money"]
+        for _ in 0..<3 where !returnedMoney.isHittable { app.swipeUp() }
+        XCTAssertTrue(returnedMoney.isHittable)
+        capture("05b-expense-options", app: app)
         app.buttons["Cancel"].tap()
 
         app.buttons["more-transaction-actions"].tap()
@@ -118,6 +126,10 @@ final class DesignReviewScreenshots: XCTestCase {
         XCTAssertTrue(app.navigationBars["Breakdown"].waitForExistence(timeout: 10))
         capture("22-metrics-breakdown", app: app)
         app.buttons["Done"].tap()
+        returnToMore(app)
+
+        openMoreDestination("Reports", navigationTitle: "Reports", app: app)
+        capture("22b-reports", app: app)
         returnToMore(app)
 
         openMoreDestination("Savings goals", navigationTitle: "Savings goals", app: app)
@@ -227,6 +239,7 @@ final class DesignReviewScreenshots: XCTestCase {
     @MainActor
     private func openMoreDestination(_ title: String, navigationTitle: String, app: XCUIApplication) {
         let destination = app.buttons[title].firstMatch
+        for _ in 0..<3 where !destination.isHittable { app.swipeDown() }
         for _ in 0..<8 {
             if destination.isHittable { break }
             app.swipeUp()

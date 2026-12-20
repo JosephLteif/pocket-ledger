@@ -110,23 +110,21 @@ struct DashboardPreferences: Codable, Equatable {
     static let defaultPreferences = DashboardPreferences(
         order: [
             .balance,
-            .attention,
-            .upcoming,
-            .physicalAssetGain,
             .monthSummary,
+            .attention,
+            .budgetPulse,
+            .upcoming,
             .recentActivity,
+            .physicalAssetGain,
             .accounts,
             .loans,
             .cashFlow,
-            .budgetPulse,
             .storageStatus
         ],
         disabledWidgets: [
             .accounts,
             .loans,
-            .upcoming,
             .cashFlow,
-            .budgetPulse,
             .storageStatus
         ]
     )

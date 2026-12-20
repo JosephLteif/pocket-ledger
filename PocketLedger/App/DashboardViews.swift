@@ -39,34 +39,6 @@ struct MoreView: View {
                     }
                 }
 
-                Section {
-                    NavigationLink {
-                        SecuritySettingsView(store: store, security: security)
-                    } label: {
-                        Label("Settings", systemImage: "gearshape")
-                    }
-                    .listRowBackground(PocketLedgerTheme.surface)
-                }
-
-                Section("Insights") {
-                    NavigationLink {
-                        MetricsView(store: store, security: security)
-                    } label: {
-                        Label("Metrics", systemImage: "chart.xyaxis.line")
-                    }
-                    .listRowBackground(PocketLedgerTheme.surface)
-                }
-
-                Section("Pocket Ledger Pro") {
-                    ProUpgradeButton(feature: .general) {
-                        Label(
-                            proAccess.hasProAccess ? "Pro is active" : "Explore Pro",
-                            systemImage: proAccess.hasProAccess ? "checkmark.seal.fill" : "sparkles"
-                        )
-                    }
-                    .listRowBackground(PocketLedgerTheme.surface)
-                }
-
                 Section("Planning") {
                     NavigationLink {
                         SavingsGoalsView(store: store, security: security)
@@ -95,16 +67,32 @@ struct MoreView: View {
                         Label("Scheduled & subscriptions", systemImage: "calendar.badge.clock")
                     }
                     .listRowBackground(PocketLedgerTheme.surface)
+                }
 
+                Section("Insights") {
+                    NavigationLink {
+                        MetricsView(store: store, security: security)
+                    } label: {
+                        Label("Metrics", systemImage: "chart.xyaxis.line")
+                    }
+                    .listRowBackground(PocketLedgerTheme.surface)
+
+                    NavigationLink {
+                        MetricsView(store: store, security: security, reportMode: true)
+                    } label: {
+                        Label("Reports", systemImage: "doc.richtext")
+                    }
+                    .listRowBackground(PocketLedgerTheme.surface)
+                }
+
+                Section("Management") {
                     NavigationLink {
                         TemplatesView(store: store, security: security)
                     } label: {
                         Label("Templates", systemImage: "rectangle.stack")
                     }
                     .listRowBackground(PocketLedgerTheme.surface)
-                }
 
-                Section("Organization") {
                     NavigationLink {
                         CategoriesView(store: store)
                     } label: {
@@ -118,13 +106,20 @@ struct MoreView: View {
                         Label("Exchange rates", systemImage: "arrow.left.arrow.right")
                     }
                     .listRowBackground(PocketLedgerTheme.surface)
-                }
 
-                Section {
                     NavigationLink {
                         DataTransferView(store: store)
                     } label: {
                         Label("Import & Backup", systemImage: "externaldrive.badge.icloud")
+                    }
+                    .listRowBackground(PocketLedgerTheme.surface)
+                }
+
+                Section {
+                    NavigationLink {
+                        SecuritySettingsView(store: store, security: security)
+                    } label: {
+                        Label("Settings", systemImage: "gearshape")
                     }
                     .listRowBackground(PocketLedgerTheme.surface)
 
@@ -155,11 +150,18 @@ struct MoreView: View {
                         }
                         .listRowBackground(PocketLedgerTheme.surface)
                     }
-                } header: {
-                    Text("Data & security")
-                } footer: {
-                    Text("Keep advanced tools close without crowding the daily flow")
                 }
+
+                Section("Pocket Ledger Pro") {
+                    ProUpgradeButton(feature: .general) {
+                        Label(
+                            proAccess.hasProAccess ? "Pro is active" : "Explore Pro",
+                            systemImage: proAccess.hasProAccess ? "checkmark.seal.fill" : "sparkles"
+                        )
+                    }
+                    .listRowBackground(PocketLedgerTheme.surface)
+                }
+
                 Section("App version") {
                     LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown")
                     LabeledContent("Build", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "Unknown")
@@ -236,13 +238,13 @@ struct DashboardView: View {
             PocketGlassContainer(spacing: 14) {
                 List {
                     dashboardListRow(dashboardDateHeader, top: 12, bottom: 0)
-                    if showFirstWeekChecklist && !hasCompletedFirstWeekChecklist {
-                        dashboardListRow(firstWeekChecklist)
-                    }
                     if !store.storageAvailable || !store.sharedStorageAvailable {
                         dashboardListRow(storageNotice)
                     }
                     dashboardWidgets
+                    if showFirstWeekChecklist && !hasCompletedFirstWeekChecklist {
+                        dashboardListRow(firstWeekChecklist)
+                    }
 
                     if let status = store.lastActionStatus {
                         dashboardListRow(
@@ -331,6 +333,11 @@ struct DashboardView: View {
                 }
                 if hasCompletedFirstWeekChecklist {
                     showFirstWeekChecklist = false
+                }
+            }
+            .task(id: dashboardPreferences.enabledWidgets.contains(.physicalAssetGain)) {
+                if dashboardPreferences.enabledWidgets.contains(.physicalAssetGain) {
+                    await store.refreshMetalPrices()
                 }
             }
             .onChange(of: dashboardPreferences) { _, preferences in preferences.save() }
@@ -428,7 +435,9 @@ struct DashboardView: View {
         case .balance:
             dashboardListRow(balanceHero)
         case .physicalAssetGain:
-            dashboardListRow(physicalAssetGainWidget)
+            if !physicalAssetGainAccounts.isEmpty || dashboardPreferences.enabledWidgets == [.physicalAssetGain] {
+                dashboardListRow(physicalAssetGainWidget)
+            }
         case .attention:
             dashboardListRow(attentionSnapshot)
         case .accounts:
@@ -519,9 +528,12 @@ struct DashboardView: View {
                 }
             }
 
-            Text("Includes accounts marked for totals, including investments and physical assets. Loans are tracked separately in Accounts.")
-                .font(.caption)
-                .foregroundStyle(PocketLedgerTheme.textTertiary)
+            DisclosureGroup("What's included?") {
+                Text("Accounts marked for totals include investments and physical assets. Loans are tracked separately in Accounts.")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .font(.caption)
+            .foregroundStyle(PocketLedgerTheme.textSecondary)
         }
         .padding(20)
         .pocketGroupedSurface(cornerRadius: 22)
@@ -698,7 +710,6 @@ struct DashboardView: View {
         }
         .padding(20)
         .pocketGroupedSurface(cornerRadius: 22)
-        .task { await store.refreshMetalPrices() }
     }
 
     @ViewBuilder
@@ -954,9 +965,38 @@ struct DashboardView: View {
 
     private var monthSnapshot: some View {
         let expenses = snapshot.monthExpenses
+        let activeCurrencies = Set(snapshot.activeAccounts.filter(\.includeInTotals).map(\.currency))
+        let currencies = LedgerCurrency.allCases.filter { currency in
+            showsAllBalanceCurrencies || activeCurrencies.isEmpty || activeCurrencies.contains(currency)
+                || expenses[currency, default: 0] != 0 || snapshot.monthIncome[currency, default: 0] != 0
+        }
 
         return VStack(alignment: .leading, spacing: 12) {
             sectionHeader(title: "This month", detail: Date.now.formatted(.dateTime.month(.wide).year()))
+
+            VStack(spacing: 10) {
+                ForEach(currencies) { currency in
+                    let spent = expenses[currency, default: 0]
+                    let income = snapshot.monthIncome[currency, default: 0]
+                    if currency != currencies.first {
+                        Divider()
+                    }
+                    LabeledContent("Spent in \(currency.rawValue)") {
+                        protectedBalanceText(Money(currency: currency, minorUnits: spent).formatted)
+                            .foregroundStyle(PocketLedgerTheme.warning)
+                    }
+                    .font(.headline.monospacedDigit())
+                    LabeledContent("Income") {
+                        protectedBalanceText(Money(currency: currency, minorUnits: income).formatted)
+                    }
+                    LabeledContent("Net") {
+                        protectedBalanceText(Money(currency: currency, minorUnits: income - spent).formatted)
+                    }
+                }
+            }
+            .font(.subheadline.monospacedDigit())
+            .padding(14)
+            .pocketGroupedSurface(cornerRadius: 16)
 
             HStack(spacing: 10) {
                 Button {
@@ -983,17 +1023,6 @@ struct DashboardView: View {
                 }
             }
 
-            VStack(spacing: 0) {
-                ForEach(LedgerCurrency.allCases.indices, id: \.self) { index in
-                    if index > 0 {
-                        Divider().overlay(PocketLedgerTheme.divider)
-                    }
-                    let currency = LedgerCurrency.allCases[index]
-                    monthExpenseRow(currency: currency, total: expenses[currency] ?? 0)
-                }
-            }
-            .padding(14)
-            .pocketGroupedSurface(cornerRadius: 17)
         }
     }
 
@@ -1195,26 +1224,6 @@ struct DashboardView: View {
         .frame(maxWidth: .infinity, minHeight: 86, alignment: .leading)
         .padding(13)
         .pocketGroupedSurface(cornerRadius: 17)
-    }
-
-    private func monthExpenseRow(currency: LedgerCurrency, total: Int64) -> some View {
-        HStack {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(PocketLedgerTheme.warning.opacity(0.18))
-                    .frame(width: 8, height: 8)
-                Text("Expenses in \(currency.rawValue)")
-                    .font(.subheadline)
-                    .foregroundStyle(PocketLedgerTheme.textSecondary)
-            }
-
-            Spacer()
-
-            protectedBalanceText(Money(currency: currency, minorUnits: total).formatted)
-                .font(.subheadline.weight(.semibold).monospacedDigit())
-                .foregroundStyle(PocketLedgerTheme.warning)
-        }
-        .padding(.vertical, 5)
     }
 
     private var recentActivity: some View {

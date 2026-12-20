@@ -495,12 +495,6 @@ struct AddTransactionToolbar: ToolbarContent {
                 Section("Add transaction") {
                     Button("Income", systemImage: "arrow.down.left") { onAction(.income) }
                     Button("Transfer", systemImage: "arrow.left.arrow.right") { onAction(.transfer) }
-                    Button("Loan", systemImage: "banknote") { onAction(.loan) }
-                    Button("Physical asset purchase", systemImage: "shippingbox") { onAction(.physicalAsset) }
-                    Button("Investment purchase", systemImage: "chart.line.uptrend.xyaxis") { onAction(.investment) }
-                }
-
-                Section("Other") {
                     Menu("Scan bill", systemImage: "doc.text.viewfinder") {
                         Button("Choose photo", systemImage: "photo") {
                             onAction(.scanBill(.photoLibrary))
@@ -514,12 +508,18 @@ struct AddTransactionToolbar: ToolbarContent {
                             onAction(.scanBill(.pdf))
                         }
                     }
+                }
+
+                Section("More entries") {
+                    Button("Loan", systemImage: "banknote") { onAction(.loan) }
+                    Button("Physical asset purchase", systemImage: "shippingbox") { onAction(.physicalAsset) }
+                    Button("Investment purchase", systemImage: "chart.line.uptrend.xyaxis") { onAction(.investment) }
                     Button("Scheduled", systemImage: "calendar.badge.clock") { onAction(.scheduled) }
                 }
 
                 if !recentTemplates.isEmpty {
-                    Section("Recent templates") {
-                        ForEach(Array(recentTemplates.prefix(3)), id: \.id) { template in
+                    Menu("Recent templates", systemImage: "clock.arrow.circlepath") {
+                        ForEach(recentTemplates, id: \.id) { template in
                             Button(template.name, systemImage: "clock.arrow.circlepath") {
                                 useTemplate(template.id)
                             }
@@ -528,8 +528,8 @@ struct AddTransactionToolbar: ToolbarContent {
                 }
 
                 if !otherTemplates.isEmpty {
-                    Section("Templates") {
-                        ForEach(Array(otherTemplates.prefix(3)), id: \.id) { template in
+                    Menu("Templates", systemImage: "rectangle.stack") {
+                        ForEach(otherTemplates, id: \.id) { template in
                             Button(template.name, systemImage: "rectangle.stack") {
                                 useTemplate(template.id)
                             }
@@ -538,7 +538,7 @@ struct AddTransactionToolbar: ToolbarContent {
                 }
 
                 if !store.recentTransactions.isEmpty {
-                    Section("Recent") {
+                    Menu("Repeat recent", systemImage: "arrow.clockwise") {
                         ForEach(Array(store.recentTransactions.prefix(3)), id: \.id) { transaction in
                             Button(
                                 transaction.note.isEmpty ? transaction.kind.displayName : transaction.note,
@@ -550,7 +550,7 @@ struct AddTransactionToolbar: ToolbarContent {
                     }
                 }
             } label: {
-                Image(systemName: "ellipsis.circle")
+                Image(systemName: "chevron.down.circle")
             }
             .accessibilityLabel("More transaction actions")
             .accessibilityIdentifier("more-transaction-actions")

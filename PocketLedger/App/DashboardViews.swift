@@ -76,13 +76,6 @@ struct MoreView: View {
                         Label("Metrics", systemImage: "chart.xyaxis.line")
                     }
                     .listRowBackground(PocketLedgerTheme.surface)
-
-                    NavigationLink {
-                        MetricsView(store: store, security: security, reportMode: true)
-                    } label: {
-                        Label("Reports", systemImage: "doc.richtext")
-                    }
-                    .listRowBackground(PocketLedgerTheme.surface)
                 }
 
                 Section("Management") {
@@ -620,10 +613,16 @@ struct DashboardView: View {
         let selectedAccount = accounts.first { $0.id == selectedPhysicalAssetGainAccountID } ?? accounts.first
         let availableMetals = selectedAccount.map { physicalAssetGainMetals(in: $0) } ?? []
         let selectedMetal = selectedPhysicalAssetGainMetal.flatMap { availableMetals.contains($0) ? $0 : nil }
-        let showsScopeMenu = accounts.count > 1 || accounts.contains { !physicalAssetGainMetals(in: $0).isEmpty }
-        let selectionTitle = selectedAccount.map { account in
-            let scope = selectedMetal?.displayName ?? (availableMetals.isEmpty ? nil : "All metals")
-            return scope.map { "\(account.name) · \($0)" } ?? account.name
+        let showsScopeMenu = accounts.count > 1 || availableMetals.count > 1
+        func title(_ account: Account, _ metal: PreciousMetal?) -> String {
+            guard let metal else {
+                return physicalAssetGainMetals(in: account).count > 1 ? "All metals · \(account.name)" : account.name
+            }
+            let repeated = accounts.contains { $0.id != account.id && physicalAssetGainMetals(in: $0).contains(metal) }
+            return repeated ? "\(metal.displayName) · \(account.name)" : metal.displayName
+        }
+        let selectionTitle = selectedAccount.map {
+            title($0, availableMetals.count == 1 ? availableMetals.first : selectedMetal)
         } ?? ""
 
         return VStack(alignment: .leading, spacing: 12) {
@@ -638,40 +637,16 @@ struct DashboardView: View {
                         Menu {
                             ForEach(accounts) { account in
                                 let metals = physicalAssetGainMetals(in: account)
-                                Section(account.name) {
-                                    if metals.isEmpty {
-                                        Button {
-                                            selectedPhysicalAssetGainAccountID = account.id
-                                            selectedPhysicalAssetGainMetal = nil
-                                        } label: {
-                                            if account.id == selectedAccount.id {
-                                                Label("Account total", systemImage: "checkmark")
-                                            } else {
-                                                Text("Account total")
-                                            }
-                                        }
-                                    } else {
-                                        Button {
-                                            selectedPhysicalAssetGainAccountID = account.id
-                                            selectedPhysicalAssetGainMetal = nil
-                                        } label: {
-                                            if account.id == selectedAccount.id && selectedMetal == nil {
-                                                Label("All metals", systemImage: "checkmark")
-                                            } else {
-                                                Text("All metals")
-                                            }
-                                        }
-                                        ForEach(metals) { metal in
-                                            Button {
-                                                selectedPhysicalAssetGainAccountID = account.id
-                                                selectedPhysicalAssetGainMetal = metal
-                                            } label: {
-                                                if account.id == selectedAccount.id && selectedMetal == metal {
-                                                    Label(metal.displayName, systemImage: "checkmark")
-                                                } else {
-                                                    Text(metal.displayName)
-                                                }
-                                            }
+                                let choices: [PreciousMetal?] = metals.count == 1 ? [metals.first] : [nil] + metals.map(Optional.some)
+                                ForEach(choices, id: \.self) { metal in
+                                    Button {
+                                        selectedPhysicalAssetGainAccountID = account.id
+                                        selectedPhysicalAssetGainMetal = metals.count == 1 ? nil : metal
+                                    } label: {
+                                        if selectedAccount.id == account.id && (metals.count <= 1 || selectedMetal == metal) {
+                                            Label(title(account, metal), systemImage: "checkmark")
+                                        } else {
+                                            Text(title(account, metal))
                                         }
                                     }
                                 }
@@ -689,7 +664,7 @@ struct DashboardView: View {
                         }
                         .accessibilityLabel("Choose physical asset account and metal")
                     } else {
-                        Text(selectedAccount.name)
+                        Text(selectionTitle)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(PocketLedgerTheme.accent)
                     }
@@ -1313,6 +1288,17 @@ struct DashboardView: View {
                 .accessibilityLabel("Budget pulse, this month, Open budgets")
 
                 VStack(spacing: 12) {
+                    let totals = BudgetTotal.totals(snapshot.budgetSummaries.map {
+                        ($0.budget.categoryID, $0.categoryPath, $0.spent, $0.allowance)
+                    }, index: store.ledgerIndex)
+                    ForEach(totals) { total in
+                        LabeledContent("Spent / budget · \(total.id.rawValue)") {
+                            protectedBalanceText("\(total.spent.formatted) / \(total.allowance.formatted)")
+                                .monospacedDigit()
+                        }
+                        .font(.subheadline.weight(.semibold))
+                    }
+                    Divider()
                     ForEach(Array(snapshot.budgetSummaries.prefix(3))) { summary in
                         let budget = summary.budget
                         let spent = summary.spent
@@ -1586,14 +1572,16 @@ private struct AttentionInboxView: View {
                 store: store,
                 onAddExpense: onAddExpense,
                 security: security,
-                initialFilter: .uncategorized
+                initialFilter: .uncategorized,
+                initialPeriod: .all
             )
         case .transferTransactions:
             TransactionsView(
                 store: store,
                 onAddExpense: onAddExpense,
                 security: security,
-                initialFilter: .transfer
+                initialFilter: .transfer,
+                initialPeriod: .all
             )
         case .scheduledTransactions:
             ScheduledTransactionsView(store: store, security: security)

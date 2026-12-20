@@ -1081,6 +1081,7 @@ struct Loan: Identifiable, Codable, Equatable, Sendable {
     let id: UUID
     var counterparty: String
     var counterpartyContactID: UUID?
+    var hiddenFromPeople: Bool?
     var description: String?
     var direction: LoanDirection
     var currency: LedgerCurrency
@@ -1136,6 +1137,22 @@ struct Loan: Identifiable, Codable, Equatable, Sendable {
     }
 
     var isSettled: Bool { outstandingAmount.minorUnits == 0 }
+}
+
+extension FinanceData {
+    var loanPeople: [LoanContact] {
+        var people = loanContacts
+        var names = Set(people.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).localizedLowercase })
+        let savedIDs = Set(people.map(\.id))
+        for loan in loans where loan.hiddenFromPeople != true {
+            if let id = loan.counterpartyContactID, savedIDs.contains(id) { continue }
+            let name = loan.counterparty.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty, names.insert(name.localizedLowercase).inserted {
+                people.append(LoanContact(id: loan.id, name: name))
+            }
+        }
+        return people.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
 }
 
 func loanCounterpartyKey(for loan: Loan, in data: FinanceData) -> String {

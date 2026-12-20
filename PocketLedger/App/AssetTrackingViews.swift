@@ -64,7 +64,11 @@ struct PhysicalAssetGainHistoryChart: View {
                     .foregroundStyle(PocketLedgerTheme.textPrimary)
 
                 Spacer(minLength: 8)
-                if selectedMetalBinding == nil, !availableMetals.isEmpty {
+                if selectedMetalBinding == nil, availableMetals.count == 1, let metal = availableMetals.first {
+                    Text(metal.displayName)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(PocketLedgerTheme.textSecondary)
+                } else if selectedMetalBinding == nil, availableMetals.count > 1 {
                     Menu {
                         Button {
                             metalSelection.wrappedValue = nil

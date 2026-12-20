@@ -286,6 +286,42 @@ struct MetricsSnapshot {
     }
 }
 
+struct BudgetTotal: Identifiable {
+    let spent: Money
+    let allowance: Money
+    let includesSubcategories: Bool
+    var id: LedgerCurrency { allowance.currency }
+
+    static func totals(
+        _ rows: [(category: UUID?, path: String, spent: Money, allowance: Money)],
+        index: LedgerIndex
+    ) -> [BudgetTotal] {
+        LedgerCurrency.allCases.compactMap { currency in
+            let budgets = rows.filter { $0.allowance.currency == currency }
+            guard !budgets.isEmpty else { return nil }
+            let roots = budgets.filter { budget in
+                !budgets.contains { parent in
+                    if let childID = budget.category, let parentID = parent.category {
+                        return childID != parentID && index.categoryMatches(childID, selectedCategoryID: parentID)
+                    }
+                    return budget.path.hasPrefix(parent.path + " / ")
+                }
+            }
+            var seenCategories = Set<UUID>()
+            var seenPaths = Set<String>()
+            let spending = roots.reduce(Int64.zero) { sum, row in
+                let first = row.category.map { seenCategories.insert($0).inserted } ?? seenPaths.insert(row.path).inserted
+                return first ? sum + row.spent.minorUnits : sum
+            }
+            return BudgetTotal(
+                spent: Money(currency: currency, minorUnits: spending),
+                allowance: Money(currency: currency, minorUnits: roots.reduce(0) { $0 + $1.allowance.minorUnits }),
+                includesSubcategories: roots.count < budgets.count
+            )
+        }
+    }
+}
+
 struct DashboardBudgetSnapshot: Identifiable {
     let budget: LedgerBudget
     let categoryPath: String

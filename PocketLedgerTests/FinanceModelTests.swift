@@ -2754,6 +2754,28 @@ final class FinanceModelTests: XCTestCase {
         XCTAssertEqual(calendar.component(.day, from: lastDayFebruary), 28)
     }
 
+    func testBudgetTotalsExcludeNestedBudgetsAndSeparateCurrencies() throws {
+        let food = LedgerCategory(name: "Food")
+        let lunch = LedgerCategory(name: "Lunch", parentID: food.id)
+        let travel = LedgerCategory(name: "Travel")
+        let index = LedgerIndex(data: FinanceData(accounts: [], categories: [food, lunch, travel], transactions: []))
+        func usd(_ amount: Int64) -> Money { Money(currency: .usd, minorUnits: amount) }
+        let eur = Money(currency: .eur, minorUnits: 500)
+        let totals = BudgetTotal.totals([
+            (food.id, "Food", usd(700), usd(900)),
+            (lunch.id, "Food / Lunch", usd(200), usd(300)),
+            (travel.id, "Travel", usd(50), usd(100)),
+            (travel.id, "Travel", usd(50), usd(200)),
+            (lunch.id, "Food / Lunch", eur, eur)
+        ], index: index)
+        XCTAssertEqual(totals.count, 2)
+        let dollars = try XCTUnwrap(totals.first { $0.id == .usd })
+        XCTAssertEqual(dollars.spent, usd(750))
+        XCTAssertEqual(dollars.allowance, usd(1_200))
+        XCTAssertTrue(dollars.includesSubcategories)
+        XCTAssertEqual(totals.first { $0.id == .eur }?.spent, eur)
+    }
+
     func testDashboardForecastCountsEveryScheduledOccurrenceInTheNextThirtyDays() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))

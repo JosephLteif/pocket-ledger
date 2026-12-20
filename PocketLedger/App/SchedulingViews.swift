@@ -31,6 +31,7 @@ struct ScheduledTransactionsView: View {
     @State private var resumeCutoff = Date.now
     @State private var isConfirmingResume = false
     @State private var isShowingDeleteConfirmation = false
+    @State private var showsNotificationSettings = false
     @State private var reminderStatus: String?
     @State private var recordStatus: String?
     @State private var recordUndoReceipt: ScheduleRecordUndoReceipt?
@@ -42,18 +43,13 @@ struct ScheduledTransactionsView: View {
     @AppStorage(PocketLedgerTheme.balanceVisibilityKey) private var areBalancesRevealed = false
 
     var body: some View {
-        List {
-            Text("Manage bills, subscriptions, income, and recurring transfers")
-                .font(.subheadline)
-                .foregroundStyle(PocketLedgerTheme.textSecondary)
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-
-            Text("Due entries are added to Transactions when Pocket Ledger opens or returns to the foreground.")
-                .font(.footnote)
-                .foregroundStyle(PocketLedgerTheme.textSecondary)
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+        let entries = schedules
+        return List {
+            if !recurringExpenseAnnualTotals.isEmpty {
+                recurringExpenseSummary
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
 
             Text(proAccess.hasProAccess
                  ? "\(enabledScheduleCount) enabled schedules"
@@ -74,29 +70,26 @@ struct ScheduledTransactionsView: View {
                 .listRowSeparator(.hidden)
             }
 
-            reminderSettings
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-
-            if !recurringExpenseAnnualTotals.isEmpty {
-                recurringExpenseSummary
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-            }
-
-            if schedules.isEmpty {
+            if entries.isEmpty {
                 emptyState
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             } else {
-                ForEach(schedules) { schedule in
-                    scheduleCard(schedule)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                let active = entries.filter(\.isEnabled)
+                let inactive = entries.filter { !$0.isEnabled }
+                if !active.isEmpty {
+                    Section("Upcoming") {
+                        ForEach(active) { scheduleCard($0) }
+                    }
+                }
+                if !inactive.isEmpty {
+                    Section("Paused and completed") {
+                        ForEach(inactive) { scheduleCard($0) }
+                    }
                 }
             }
         }
-        .listStyle(.plain)
+        .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
         .pocketScreen()
@@ -132,7 +125,11 @@ struct ScheduledTransactionsView: View {
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
             PocketLedgerToolbar(security: security) {
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button("Notifications", systemImage: "bell") {
+                        showsNotificationSettings = true
+                    }
+                    .labelStyle(.iconOnly)
                     Button(action: presentNewSchedule) {
                         Image(systemName: "plus")
                     }
@@ -144,6 +141,19 @@ struct ScheduledTransactionsView: View {
             Color.clear.sheet(isPresented: $isShowingProUpgrade) {
                 ProUpgradeView(access: proAccess)
             }
+        }
+        .sheet(isPresented: $showsNotificationSettings) {
+            NavigationStack {
+                reminderSettings
+                    .navigationTitle("Schedule notifications")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showsNotificationSettings = false }
+                        }
+                    }
+            }
+            .presentationDetents([.medium, .large])
         }
         .sheet(item: $editorRoute) { route in
             if let schedule = route.schedule {
@@ -213,73 +223,34 @@ struct ScheduledTransactionsView: View {
     }
 
     private var reminderSettings: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Label("Reminders", systemImage: "bell.badge")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(PocketLedgerTheme.textPrimary)
-
-                Spacer(minLength: 4)
-
-                Menu {
+        Form {
+            Section {
+                Picker("Default reminder", selection: $globalReminderRawValue) {
                     ForEach(ScheduledReminderTiming.allCases) { timing in
-                        Button {
-                            globalReminderRawValue = timing.rawValue
-                        } label: {
-                            if timing == globalReminderTiming {
-                                Label(timing.title, systemImage: "checkmark")
-                            } else {
-                                Text(timing.title)
-                            }
-                        }
+                        Text(timing.title).tag(timing.rawValue)
+                    }
+                }
+                Button {
+                    Task {
+                        isRequestingReminderPermission = true
+                        defer { isRequestingReminderPermission = false }
+                        reminderStatus = await NotificationService.requestScheduledTransactionNotifications(schedules: schedules)
                     }
                 } label: {
-                    HStack(spacing: 5) {
-                        Text("Default · \(globalReminderTiming.title)")
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.caption2.weight(.bold))
+                    if isRequestingReminderPermission {
+                        ProgressView()
+                    } else {
+                        Label("Enable notifications", systemImage: "bell.badge")
                     }
-                    .foregroundStyle(PocketLedgerTheme.accent)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Default reminder timing: \(globalReminderTiming.title)")
-
-                if !schedules.isEmpty {
-                    Button {
-                        Task {
-                            isRequestingReminderPermission = true
-                            defer { isRequestingReminderPermission = false }
-                            reminderStatus = await NotificationService
-                                .requestScheduledTransactionNotifications(schedules: schedules)
-                        }
-                    } label: {
-                        if isRequestingReminderPermission {
-                            ProgressView()
-                                .frame(width: 18, height: 18)
-                        } else {
-                            Label("Enable", systemImage: "bell.badge")
-                                .labelStyle(.titleAndIcon)
-                                .fixedSize()
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .tint(PocketLedgerTheme.accent)
-                    .disabled(isRequestingReminderPermission)
-                    .accessibilityLabel("Enable scheduled reminders")
-                }
+                .disabled(isRequestingReminderPermission)
+            } footer: {
+                Text("Reminders come before an entry is due. You will also get a confirmation when Pocket Ledger records it, even if reminders are off. Entries are recorded while the app is active or the next time you open it.")
             }
-
             if let reminderStatus {
-                Text(reminderStatus)
-                    .font(.caption)
-                    .foregroundStyle(PocketLedgerTheme.textSecondary)
+                Text(reminderStatus).font(.footnote)
             }
         }
-        .padding(14)
-        .pocketGroupedSurface(cornerRadius: 18)
     }
 
     private var schedules: [ScheduledTransaction] {
@@ -308,13 +279,17 @@ struct ScheduledTransactionsView: View {
 
     private var recurringExpenseSummary: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Estimated cost")
-                .font(.headline)
-            Picker("Estimate period", selection: $recurringCostIsYearly) {
-                Text("Monthly").tag(false)
-                Text("Yearly").tag(true)
+            HStack {
+                Text("Recurring expenses").font(.headline)
+                Spacer()
+                Picker("Estimate period", selection: $recurringCostIsYearly) {
+                    Text("Monthly").tag(false)
+                    Text("Yearly").tag(true)
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
             }
-            .pickerStyle(.segmented)
+            .buttonStyle(.borderless)
 
             ForEach(LedgerCurrency.allCases.filter { recurringExpenseAnnualTotals[$0] != nil }) { currency in
                 LabeledContent(currency.rawValue) {
@@ -325,12 +300,10 @@ struct ScheduledTransactionsView: View {
                 }
                 .font(.subheadline.weight(.semibold).monospacedDigit())
             }
-            Text("Estimates use each schedule’s frequency. Price changes are matched by exact transaction name and currency.")
+            Text("Estimated from active schedules.")
                 .font(.footnote)
                 .foregroundStyle(PocketLedgerTheme.textTertiary)
         }
-        .padding(16)
-        .pocketGroupedSurface(cornerRadius: 18)
     }
 
     private var emptyState: some View {
@@ -357,89 +330,53 @@ struct ScheduledTransactionsView: View {
 
     private func scheduleCard(_ schedule: ScheduledTransaction) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(schedule.note.isEmpty ? schedule.kind.displayName : schedule.note)
-                        .font(.headline)
-                        .lineLimit(2)
-                    ProtectedAmountText(
-                        value: store.transactionSummary(schedule.transactionTemplate),
-                        isRevealed: areBalancesRevealed
-                    )
-                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(PocketLedgerTheme.textPrimary)
-                }
-
-                Spacer(minLength: 8)
-
-                Label(
-                    schedule.isEnabled ? "Enabled" : "Paused",
-                    systemImage: schedule.isEnabled ? "checkmark.circle.fill" : "pause.circle"
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(schedule.note.isEmpty ? schedule.kind.displayName : schedule.note)
+                    .font(.headline)
+                Spacer(minLength: 4)
+                ProtectedAmountText(
+                    value: store.transactionSummary(schedule.transactionTemplate),
+                    isRevealed: areBalancesRevealed
                 )
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(schedule.isEnabled ? PocketLedgerTheme.positive : PocketLedgerTheme.textTertiary)
-                .labelStyle(.titleAndIcon)
-
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .multilineTextAlignment(.trailing)
             }
 
-            HStack(spacing: 8) {
-                Label(schedule.kind.displayName, systemImage: schedule.kind == .income ? "arrow.down.left" : "arrow.up.right")
+            VStack(alignment: .leading, spacing: 4) {
+                Text(timingText(for: schedule))
+                    .foregroundStyle(schedule.isEnabled ? PocketLedgerTheme.accent : PocketLedgerTheme.textSecondary)
+                Text("\(schedule.kind.displayName) · \(scheduleAccountSummary(for: schedule))")
                 if schedule.kind == .expense {
-                    Text("·")
                     Text(store.categoryPath(for: schedule.categoryID))
-                        .lineLimit(1)
                 }
             }
-            .font(.caption)
+            .font(.subheadline)
             .foregroundStyle(PocketLedgerTheme.textSecondary)
 
-            Label(scheduleAccountSummary(for: schedule), systemImage: "wallet.pass")
-                .font(.caption)
-                .foregroundStyle(PocketLedgerTheme.textSecondary)
-                .lineLimit(1)
-
             if isRecurringExpense(schedule), !chargeAmounts(for: schedule).isEmpty {
-                recurringExpenseDetails(schedule)
+                DisclosureGroup("Cost details") {
+                    recurringExpenseDetails(schedule)
+                    Text("Price changes use the same transaction name and currency.")
+                        .foregroundStyle(PocketLedgerTheme.textSecondary)
+                }
+                .font(.footnote)
             }
 
-            Text(timingText(for: schedule))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(schedule.isEnabled ? PocketLedgerTheme.accent : PocketLedgerTheme.textTertiary)
-
-            HStack(spacing: 8) {
+            HStack(spacing: 16) {
                 if schedule.isEnabled {
-                    Button {
-                        recordNow(id: schedule.id)
-                    } label: {
-                        Label("Record now", systemImage: "checkmark.circle")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .tint(PocketLedgerTheme.positive)
+                    Button("Record now") { recordNow(id: schedule.id) }
+                } else if !isCompletedOneTime(schedule) {
+                    Button("Resume") { toggleSchedule(schedule) }
                 }
-
-                Spacer(minLength: 8)
-
-                Button {
-                    editorRoute = .edit(schedule)
-                } label: {
-                    Image(systemName: "pencil")
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .tint(PocketLedgerTheme.accent)
-                .accessibilityLabel("Edit scheduled transaction")
-
+                Spacer(minLength: 4)
+                Button("Edit") { editorRoute = .edit(schedule) }
+                    .accessibilityLabel("Edit scheduled transaction")
                 Menu {
-                    Button(
-                        schedule.isEnabled ? "Pause schedule" : "Enable schedule",
-                        systemImage: schedule.isEnabled ? "pause.circle" : "play.circle"
-                    ) {
-                        toggleSchedule(schedule)
+                    if schedule.isEnabled {
+                        Button("Pause schedule", systemImage: "pause.circle") {
+                            toggleSchedule(schedule)
+                        }
                     }
-                    .disabled(isCompletedOneTime(schedule))
-
                     Menu("Reminder · \(reminderLabel(for: schedule))", systemImage: "bell") {
                         Button {
                             updateReminder(for: schedule, timing: nil)
@@ -478,20 +415,18 @@ struct ScheduledTransactionsView: View {
                     }
                     .tint(.red)
                 } label: {
-                    Image(systemName: "ellipsis")
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
                         .frame(minWidth: 44, minHeight: 44)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
                 .accessibilityLabel("More scheduled transaction actions")
             }
+            .buttonStyle(.borderless)
+            .font(.subheadline.weight(.semibold))
+            .tint(PocketLedgerTheme.accent)
         }
-        .padding(16)
-        .pocketGroupedSurface(cornerRadius: 20)
-        .overlay {
-            RoundedRectangle(cornerRadius: 20)
-                .stroke(PocketLedgerTheme.divider, lineWidth: 1)
-        }
+        .padding(.top, 6)
+        .listRowBackground(PocketLedgerTheme.surface)
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
             if schedule.isEnabled {
                 PocketCircularSwipeAction(

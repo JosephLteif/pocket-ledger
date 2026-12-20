@@ -42,25 +42,7 @@ private extension LoanListFilter {
 }
 
 func loanCounterpartyNames(in data: FinanceData) -> [String] {
-    let names = (data.loanContacts.map(\.name) + data.loans.map(\.counterparty))
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty }
-
-    return Array(Set(names))
-        .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-}
-
-private func pastLoanCounterpartyNames(in data: FinanceData) -> [String] {
-    let savedNames = data.loanContacts.map(\.name)
-    let names = data.loans.map { $0.counterparty.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { historicalName in
-            !historicalName.isEmpty && !savedNames.contains { savedName in
-                savedName.localizedCaseInsensitiveCompare(historicalName) == .orderedSame
-            }
-        }
-
-    return Array(Set(names))
-        .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    data.loanPeople.map(\.name)
 }
 
 func loanContactID(for counterparty: String, in data: FinanceData) -> UUID? {
@@ -129,7 +111,7 @@ struct LoansView: View {
                     HStack {
                         Label("Manage people", systemImage: "person.2")
                         Spacer()
-                        Text("\(store.data.loanContacts.count)")
+                        Text("\(store.data.loanPeople.count)")
                             .foregroundStyle(PocketLedgerTheme.textSecondary)
                     }
                 }
@@ -905,19 +887,8 @@ private struct LegacyLoanConversionView: View {
                             } else {
                                 Picker(draft.direction.counterpartyLabel, selection: $draft.selectedCounterparty) {
                                     Text("New counterparty").tag(Optional<String>.none)
-                                    if !store.data.loanContacts.isEmpty {
-                                        Section("Saved people") {
-                                            ForEach(store.data.loanContacts) { contact in
-                                                Text(contact.name).tag(Optional(contact.name))
-                                            }
-                                        }
-                                    }
-                                    if !pastLoanCounterpartyNames(in: store.data).isEmpty {
-                                        Section("Past loan names") {
-                                            ForEach(pastLoanCounterpartyNames(in: store.data), id: \.self) { name in
-                                                Text(name).tag(Optional(name))
-                                            }
-                                        }
+                                    ForEach(counterpartyNames, id: \.self) { name in
+                                        Text(name).tag(Optional(name))
                                     }
                                 }
                                 if draft.selectedCounterparty == nil {
@@ -1139,19 +1110,8 @@ struct LoanEditor: View {
                     } else {
                         Picker(counterpartyLabel, selection: $selectedCounterparty) {
                             Text("New counterparty").tag(Optional<String>.none)
-                            if !store.data.loanContacts.isEmpty {
-                                Section("Saved people") {
-                                    ForEach(store.data.loanContacts) { contact in
-                                        Text(contact.name).tag(Optional(contact.name))
-                                    }
-                                }
-                            }
-                            if !pastLoanCounterpartyNames(in: store.data).isEmpty {
-                                Section("Past loan names") {
-                                    ForEach(pastLoanCounterpartyNames(in: store.data), id: \.self) { name in
-                                        Text(name).tag(Optional(name))
-                                    }
-                                }
+                            ForEach(counterpartyNames, id: \.self) { name in
+                                Text(name).tag(Optional(name))
                             }
                         }
                         if selectedCounterparty == nil {
@@ -1336,6 +1296,7 @@ struct LoanEditor: View {
         }
         let contactID = loanContactID(for: party, in: store.data)
         if var existing = loan {
+            if existing.counterparty != party { existing.hiddenFromPeople = nil }
             existing.counterparty = party
             existing.counterpartyContactID = contactID
             existing.description = cleanedDescription
@@ -2000,24 +1961,44 @@ private struct LoanPaymentEditor: View {
 private struct LoanPeopleView: View {
     @ObservedObject var store: LedgerStore
     @State private var personToDelete: LoanContact?
+    @State private var merge: (source: LoanContact, target: LoanContact)?
     @State private var errorMessage: String?
 
     var body: some View {
         List {
-            if store.data.loanContacts.isEmpty {
+            let people = store.data.loanPeople
+            if people.isEmpty {
                 ContentUnavailableView(
                     "No saved people",
                     systemImage: "person.2",
-                    description: Text("Add someone to reuse their name for future loans. Past loan names remain in history and are not saved people.")
+                    description: Text("Add someone here or enter their name on a loan.")
                 )
                 .listRowBackground(Color.clear)
             } else {
                 Section {
-                    ForEach(store.data.loanContacts) { person in
-                        NavigationLink {
-                            LoanPersonEditorView(store: store, person: person)
-                        } label: {
-                            Label(person.name, systemImage: "person.crop.circle")
+                    ForEach(people) { person in
+                        HStack {
+                            NavigationLink {
+                                LoanPersonEditorView(store: store, person: person)
+                            } label: {
+                                Label(person.name, systemImage: "person.crop.circle")
+                            }
+                            Menu {
+                                if people.count > 1 {
+                                    Menu("Merge into…", systemImage: "person.2") {
+                                        ForEach(people.filter { $0.id != person.id }) { other in
+                                            Button(other.name) { merge = (person, other) }
+                                        }
+                                    }
+                                }
+                                Button("Delete person", systemImage: "trash", role: .destructive) {
+                                    personToDelete = person
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Actions for \(person.name)")
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button("Delete", systemImage: "trash", role: .destructive) {
@@ -2026,7 +2007,7 @@ private struct LoanPeopleView: View {
                         }
                     }
                 } footer: {
-                    Text("This list contains saved people only. Names from past loans remain in loan history and picker suggestions.")
+                    Text("Tap a name to rename it. Merging combines loan histories. Deleting a person keeps their loans and payments.")
                 }
             }
         }
@@ -2046,7 +2027,7 @@ private struct LoanPeopleView: View {
             }
         }
         .confirmationDialog(
-            "Delete saved person?",
+            "Delete person?",
             isPresented: deletionConfirmationPresented,
             titleVisibility: .visible
         ) {
@@ -2058,6 +2039,20 @@ private struct LoanPeopleView: View {
             Button("Cancel", role: .cancel) { personToDelete = nil }
         } message: {
             Text("Related loans and payment history will remain in history with this name. Only the saved person will be removed.")
+        }
+        .alert("Merge people?", isPresented: Binding(
+            get: { merge != nil }, set: { if !$0 { merge = nil } }
+        ), presenting: merge) { pair in
+            Button("Merge", role: .destructive) {
+                do {
+                    try store.mergeLoanContact(id: pair.source.id, into: pair.target.id)
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { pair in
+            Text("Move all loans for \(pair.source.name) to \(pair.target.name)? Payments stay intact. This cannot be undone.")
         }
         .alert("People action failed", isPresented: errorPresented) {
             Button("OK") { errorMessage = nil }

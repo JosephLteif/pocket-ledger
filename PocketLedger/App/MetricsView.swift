@@ -132,8 +132,6 @@ struct MetricsView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage(PocketLedgerTheme.balanceVisibilityKey) private var areBalancesRevealed = false
 
-    var reportMode = false
-
     @State private var period: MetricsPeriod = .month
     @State private var selectedCurrency: LedgerCurrency = .usd
     @State private var anchorDate = Date.now
@@ -150,14 +148,14 @@ struct MetricsView: View {
     @ViewBuilder
     private var reportButton: some View {
         if proAccess.hasProAccess {
-            Button("Export PDF report", systemImage: "square.and.arrow.up") {
+            Button("Export", systemImage: "square.and.arrow.up") {
                 isExportOptionsPresented = true
             }
             .accessibilityLabel("Share metrics PDF report")
             .accessibilityHint("Creates a shareable PDF report")
         } else {
             ProUpgradeButton(feature: .pdfReports) {
-                Label("Unlock PDF reports", systemImage: "lock")
+                Label("Export", systemImage: "lock")
             }
             .accessibilityLabel("Unlock PDF reports with Pro")
         }
@@ -190,11 +188,6 @@ struct MetricsView: View {
                     screenSubtitle
                     periodControls
                     periodNavigator
-                    if reportMode {
-                        reportButton
-                            .buttonStyle(.borderedProminent)
-                            .padding(.bottom, 12)
-                    }
                     totalsHeader(snapshot)
                     spendingBreakdown(snapshot)
                     activityMix(snapshot)
@@ -205,15 +198,13 @@ struct MetricsView: View {
             }
         }
         .pocketScreen()
-        .navigationTitle(reportMode ? "Reports" : "Metrics")
+        .navigationTitle("Metrics")
         .navigationBarTitleDisplayMode(.large)
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
             PocketLedgerToolbar(security: security) {
-                if !reportMode {
-                    ToolbarItem(placement: .primaryAction) {
-                        reportButton.labelStyle(.iconOnly)
-                    }
+                ToolbarItem(placement: .primaryAction) {
+                    reportButton.labelStyle(.titleAndIcon)
                 }
             }
         }

@@ -74,35 +74,51 @@ enum LoanContactDataOperation {
 
         var updated = data
         var contact = contact
-        contact.name = try validatedName(contact.name, in: data.loanContacts)
+        contact.name = try validatedName(contact.name, in: data.loanPeople)
         updated.loanContacts.append(contact)
         return updated
     }
 
     static func updating(_ contact: LoanContact, in data: FinanceData) throws -> FinanceData {
-        guard let contactIndex = data.loanContacts.firstIndex(where: { $0.id == contact.id }) else {
-            throw LoanContactMutationError.notFound
-        }
-
-        var updated = data
-        var contact = contact
-        contact.name = try validatedName(contact.name, in: data.loanContacts, excludingID: contact.id)
-        updated.loanContacts[contactIndex] = contact
-        for index in updated.loans.indices where updated.loans[index].counterpartyContactID == contact.id {
-            updated.loans[index].counterparty = contact.name
-        }
-        return updated
+        var renamed = contact
+        renamed.name = try validatedName(contact.name, in: data.loanPeople, excludingID: contact.id)
+        return try replacing(contact.id, with: renamed, in: data)
     }
 
     static func deleting(id: UUID, from data: FinanceData) throws -> FinanceData {
-        guard let contactIndex = data.loanContacts.firstIndex(where: { $0.id == id }) else {
+        try replacing(id, with: nil, in: data)
+    }
+
+    static func merging(_ sourceID: UUID, into targetID: UUID, in data: FinanceData) throws -> FinanceData {
+        guard sourceID != targetID, let target = data.loanPeople.first(where: { $0.id == targetID }) else {
             throw LoanContactMutationError.notFound
         }
+        return try replacing(sourceID, with: target, in: data)
+    }
 
+    private static func replacing(_ id: UUID, with target: LoanContact?, in data: FinanceData) throws -> FinanceData {
+        guard let source = data.loanPeople.first(where: { $0.id == id }) else {
+            throw LoanContactMutationError.notFound
+        }
         var updated = data
-        updated.loanContacts.remove(at: contactIndex)
-        for index in updated.loans.indices where updated.loans[index].counterpartyContactID == id {
-            updated.loans[index].counterpartyContactID = nil
+        updated.loanContacts.removeAll { $0.id == id }
+        if let target, !updated.loanContacts.contains(where: { $0.id == target.id }) {
+            updated.loanContacts.append(target)
+        }
+        let savedIDs = Set(data.loanContacts.map(\.id))
+        for (index, loan) in data.loans.enumerated() {
+            let matches: Bool
+            if let linked = loan.counterpartyContactID, savedIDs.contains(linked) {
+                matches = linked == id
+            } else {
+                let name = loan.counterparty.trimmingCharacters(in: .whitespacesAndNewlines)
+                matches = name.localizedCaseInsensitiveCompare(source.name) == .orderedSame
+                    || target.map { name.localizedCaseInsensitiveCompare($0.name) == .orderedSame } == true
+            }
+            guard matches else { continue }
+            updated.loans[index].counterpartyContactID = target?.id
+            updated.loans[index].hiddenFromPeople = target == nil ? true : nil
+            if let target { updated.loans[index].counterparty = target.name }
         }
         return updated
     }
@@ -705,6 +721,7 @@ final class LedgerStore: ObservableObject {
 
         updated.scheduledTransactions[index] = schedule
         guard persist(updated, successMessage: "Scheduled transaction recorded") else { return nil }
+        NotificationService.notifyScheduledEntriesRecorded(count: 1)
         return ScheduleRecordUndoReceipt(
             transaction: transaction,
             previousSchedule: previousSchedule,
@@ -774,6 +791,7 @@ final class LedgerStore: ObservableObject {
             updated,
             successMessage: "Added \(materializedCount) scheduled transaction\(materializedCount == 1 ? "" : "s")"
         ) else { return 0 }
+        NotificationService.notifyScheduledEntriesRecorded(count: materializedCount)
         return materializedCount
     }
 
@@ -804,6 +822,13 @@ final class LedgerStore: ObservableObject {
     func updateLoanContact(_ contact: LoanContact) throws {
         let updated = try LoanContactDataOperation.updating(contact, in: data)
         guard persist(updated, successMessage: "Loan contact updated") else {
+            throw LoanContactMutationError.saveFailed
+        }
+    }
+
+    func mergeLoanContact(id: UUID, into targetID: UUID) throws {
+        let updated = try LoanContactDataOperation.merging(id, into: targetID, in: data)
+        guard persist(updated, successMessage: "People merged") else {
             throw LoanContactMutationError.saveFailed
         }
     }

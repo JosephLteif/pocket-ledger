@@ -128,10 +128,6 @@ final class DesignReviewScreenshots: XCTestCase {
         app.buttons["Done"].tap()
         returnToMore(app)
 
-        openMoreDestination("Reports", navigationTitle: "Reports", app: app)
-        capture("22b-reports", app: app)
-        returnToMore(app)
-
         openMoreDestination("Savings goals", navigationTitle: "Savings goals", app: app)
         capture("23-savings-goals", app: app)
         app.buttons["Add savings goal"].tap()
@@ -169,6 +165,9 @@ final class DesignReviewScreenshots: XCTestCase {
 
         openMoreDestination("Scheduled & subscriptions", navigationTitle: "Scheduled", app: app)
         capture("31-scheduled-transactions", app: app)
+        app.buttons["Notifications"].tap()
+        XCTAssertTrue(app.navigationBars["Schedule notifications"].waitForExistence(timeout: 10))
+        app.buttons["Done"].tap()
         app.buttons["Add scheduled transaction"].tap()
         XCTAssertTrue(app.navigationBars["Schedule transaction"].waitForExistence(timeout: 10))
         capture("32-scheduled-editor", app: app)

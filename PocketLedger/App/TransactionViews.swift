@@ -264,7 +264,6 @@ struct TransactionListSnapshot {
 
 @MainActor
 struct TransactionsView: View {
-    private static let lastQuickFilterKey = "pocketLedger.lastTransactionQuickFilter"
 
     @ObservedObject var store: LedgerStore
     let onAddExpense: () -> Void
@@ -309,7 +308,7 @@ struct TransactionsView: View {
         onAddAction: ((AddAction) -> Void)? = nil,
         security: AppSecurityService,
         initialFilter: TransactionFilter = .all,
-        initialPeriod: TransactionPeriod = .all,
+        initialPeriod: TransactionPeriod = .thisMonth,
         initialSearch: String = "",
         initialCategoryID: UUID? = nil,
         initialCategoryIncludesDescendants: Bool = true,
@@ -326,15 +325,9 @@ struct TransactionsView: View {
         _drilldownIncludesCategoryDescendants = State(initialValue: initialCategoryIncludesDescendants)
         _drilldownAccountID = State(initialValue: initialAccountID)
         _drilldownReportingCurrency = State(initialValue: initialReportingCurrency)
-        let hasExplicitContext = initialFilter != .all || initialPeriod != .all || !initialSearch.isEmpty
-            || initialCategoryID != nil || initialAccountID != nil || initialReportingCurrency != nil
-        let persistedQuickFilter = TransactionQuickFilter(
-            rawValue: UserDefaults.standard.string(forKey: Self.lastQuickFilterKey) ?? ""
-        ) ?? .none
-        let quickFilter: TransactionQuickFilter = hasExplicitContext ? .none : persistedQuickFilter
-        _selectedQuickFilter = State(initialValue: quickFilter)
-        _selectedFilter = State(initialValue: quickFilter == .uncategorized ? .uncategorized : initialFilter)
-        _selectedPeriod = State(initialValue: quickFilter == .thisMonth ? .thisMonth : initialPeriod)
+        _selectedQuickFilter = State(initialValue: initialPeriod == .thisMonth && initialFilter == .all ? .thisMonth : .none)
+        _selectedFilter = State(initialValue: initialFilter)
+        _selectedPeriod = State(initialValue: initialPeriod)
         _searchText = State(initialValue: initialSearch)
         let calendar = Calendar.current
         let start = initialCustomStartDate ?? calendar.date(byAdding: .day, value: -30, to: .now) ?? .now
@@ -573,8 +566,7 @@ struct TransactionsView: View {
             visibleLimit = Self.batchSize
             refreshListSnapshot()
         }
-        .onChange(of: selectedQuickFilter) { _, newValue in
-            UserDefaults.standard.set(newValue.rawValue, forKey: Self.lastQuickFilterKey)
+        .onChange(of: selectedQuickFilter) { _, _ in
             visibleLimit = Self.batchSize
             refreshListSnapshot()
         }

@@ -70,6 +70,18 @@ enum NotificationService {
         )
     }
 
+    static func notifyScheduledEntriesRecorded(count: Int) {
+        guard count > 0 else { return }
+        let content = UNMutableNotificationContent()
+        content.title = count == 1 ? "Scheduled transaction recorded" : "Scheduled transactions recorded"
+        content.body = count == 1 ? "One entry was added to Transactions." : "\(count) entries were added to Transactions."
+        content.sound = .default
+        let request = UNNotificationRequest(
+            identifier: "pocket-ledger-recorded-\(UUID().uuidString)", content: content, trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+    }
+
     static func requestScheduledTransactionNotifications(
         schedules: [ScheduledTransaction]
     ) async -> String {
@@ -331,7 +343,8 @@ private final class ScheduledNotificationDelegate:
         } else if let rawID = request.content.userInfo["scheduledTransactionID"] as? String,
                   let id = UUID(uuidString: rawID) {
             destination = .scheduledTransaction(id)
-        } else if request.identifier == NotificationService.dailyTransactionReminderIdentifier {
+        } else if request.identifier == NotificationService.dailyTransactionReminderIdentifier
+                    || request.identifier.hasPrefix("pocket-ledger-recorded-") {
             destination = .dailyTransactions
         } else {
             return

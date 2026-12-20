@@ -60,6 +60,9 @@ struct BudgetsView: View {
                         let now = Date.now
                         let interval = Calendar.current.dateInterval(of: .month, for: now)
                             ?? DateInterval(start: now, duration: 0)
+                        budgetTotals(BudgetTotal.totals(budgetSummaries.map {
+                            ($0.budget.categoryID, $0.categoryPath, $0.spent, $0.allowance)
+                        }, index: store.ledgerIndex))
                         budgetCards(budgetSummaries, interval: interval, spent: \.spent, categoryID: { $0.budget.categoryID }) { summary, title in
                             currentBudgetRow(summary, title: title)
                         }
@@ -178,6 +181,10 @@ struct BudgetsView: View {
             let categoryIDsByPath = Dictionary(grouping: store.ledgerIndex.categoryPathsByID.keys) {
                 store.ledgerIndex.categoryPath(for: $0)
             }
+            budgetTotals(BudgetTotal.totals(budgets.map { budget in
+                let matches = categoryIDsByPath[budget.categoryPath] ?? []
+                return (matches.count == 1 ? matches.first : nil, budget.categoryPath, budget.spent, budget.allowance)
+            }, index: store.ledgerIndex))
             budgetCards(budgets, interval: interval, spent: \.spent, categoryID: { budget in
                 guard let matches = categoryIDsByPath[budget.categoryPath], matches.count == 1 else { return nil }
                 return matches.first
@@ -201,6 +208,24 @@ struct BudgetsView: View {
                 }
             }
         }
+    }
+
+    private func budgetTotals(_ totals: [BudgetTotal]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(totals) { total in
+                budgetProgress(
+                    categoryPath: "Spent / total budget", spent: total.spent,
+                    allowance: total.allowance, monthlyLimit: nil
+                )
+            }
+            if totals.contains(where: \.includesSubcategories) {
+                Text("Parent budgets already include their subcategories. Each amount is counted once.")
+                    .font(.caption)
+                    .foregroundStyle(PocketLedgerTheme.textSecondary)
+            }
+        }
+        .padding(16)
+        .pocketGroupedSurface(cornerRadius: 16)
     }
 
     private func budgetCards<Row: Identifiable, Content: View>(

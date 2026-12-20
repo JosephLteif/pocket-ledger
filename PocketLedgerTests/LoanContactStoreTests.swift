@@ -12,7 +12,10 @@ final class LoanContactStoreTests: XCTestCase {
         var expectedLinkedLoan = fixture.linkedLoan
         expectedLinkedLoan.counterparty = "New Name"
         XCTAssertEqual(renamed.loanContacts, [LoanContact(id: fixture.contact.id, name: "New Name")])
-        XCTAssertEqual(renamed.loans, [expectedLinkedLoan, fixture.legacyLoan])
+        var expectedLegacy = fixture.legacyLoan
+        expectedLegacy.counterparty = "New Name"
+        expectedLegacy.counterpartyContactID = fixture.contact.id
+        XCTAssertEqual(renamed.loans, [expectedLinkedLoan, expectedLegacy])
         XCTAssertEqual(renamed.transactions, fixture.data.transactions)
     }
 
@@ -23,7 +26,13 @@ final class LoanContactStoreTests: XCTestCase {
         var expectedLinkedLoan = fixture.linkedLoan
         expectedLinkedLoan.counterpartyContactID = nil
         XCTAssertTrue(deleted.loanContacts.isEmpty)
-        XCTAssertEqual(deleted.loans, [expectedLinkedLoan, fixture.legacyLoan])
+        expectedLinkedLoan.hiddenFromPeople = true
+        var expectedLegacy = fixture.legacyLoan
+        expectedLegacy.hiddenFromPeople = true
+        XCTAssertEqual(deleted.loans, [expectedLinkedLoan, expectedLegacy])
+        XCTAssertTrue(deleted.loanPeople.isEmpty)
+        let restored = try JSONDecoder().decode(FinanceData.self, from: JSONEncoder().encode(deleted))
+        XCTAssertTrue(restored.loanPeople.isEmpty)
         XCTAssertEqual(deleted.transactions, fixture.data.transactions)
     }
 
@@ -55,6 +64,33 @@ final class LoanContactStoreTests: XCTestCase {
         ) { error in
             XCTAssertEqual(error as? LoanContactMutationError, .duplicateName)
         }
+    }
+
+    func testMergeIntoHistoricalPersonPreservesPaymentsAndBalances() throws {
+        var data = makeFixture().data
+        data.loans[1].counterparty = "Alex"
+        let original = data.loans
+        XCTAssertEqual(data.loanPeople.map(\.name), ["Alex", "Old Name"])
+        let targetID = data.loans[1].id
+        let merged = try LoanContactDataOperation.merging(data.loanContacts[0].id, into: targetID, in: data)
+        XCTAssertEqual(merged.loanPeople, [LoanContact(id: targetID, name: "Alex")])
+        XCTAssertTrue(merged.loans.allSatisfy { $0.counterpartyContactID == targetID && $0.counterparty == "Alex" })
+        XCTAssertEqual(merged.loans.map(\.payments), original.map(\.payments))
+        XCTAssertEqual(merged.loans.map(\.outstandingAmount), original.map(\.outstandingAmount))
+        XCTAssertEqual(merged.transactions, data.transactions)
+        XCTAssertThrowsError(try LoanContactDataOperation.merging(targetID, into: targetID, in: merged))
+    }
+
+    func testManageHistoricalPersonWithoutCreatingContactFirst() throws {
+        var data = makeFixture().data
+        data.loans[1].counterparty = "Alex"
+        let id = data.loans[1].id
+        let renamed = try LoanContactDataOperation.updating(LoanContact(id: id, name: "Sam"), in: data)
+        XCTAssertEqual(renamed.loans[1].counterparty, "Sam")
+        XCTAssertEqual(renamed.loans[0], data.loans[0])
+        let deleted = try LoanContactDataOperation.deleting(id: id, from: data)
+        XCTAssertEqual(deleted.loanPeople, data.loanContacts)
+        XCTAssertEqual(deleted.loans[1].counterparty, "Alex")
     }
 
     private func makeFixture() -> (

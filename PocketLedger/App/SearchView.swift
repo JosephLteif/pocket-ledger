@@ -303,6 +303,7 @@ struct GlobalSearchView: View {
                                         TransactionsView(
                                             store: store,
                                             security: security,
+                                            initialPeriod: .all,
                                             initialSearch: query
                                         )
                                     } label: {

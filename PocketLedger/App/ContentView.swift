@@ -13,7 +13,6 @@ struct ContentView: View {
     @State private var addAction: AddAction?
     @State private var searchText = ""
     @State private var isSearchPresented = false
-    @State private var tabBeforeSearch = AppTab.overview
     @FocusState private var isSearchFieldFocused: Bool
     @State private var isShowingSetup = false
     @State private var isShowingImportWizardUITest = false
@@ -24,7 +23,11 @@ struct ContentView: View {
     @AppStorage(PocketLedgerTheme.appearanceModeKey) private var selectedAppearanceMode = PocketLedgerAppearanceMode.system.rawValue
     @AppStorage(PocketLedgerTheme.balanceVisibilityKey) private var areBalancesRevealed = false
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var nextScheduledDate: Date? {
+        guard scenePhase == .active else { return nil }
+        return store.data.scheduledTransactions.lazy.filter(\.isEnabled).map(\.nextRunDate).min()
+    }
 
     var body: some View {
         ZStack {
@@ -63,6 +66,18 @@ struct ContentView: View {
                     isUnlocked = false
                 }
             }
+        }
+        .task(id: nextScheduledDate) {
+            guard let due = nextScheduledDate else { return }
+            while due > .now {
+                do {
+                    try await Task.sleep(for: .seconds(due.timeIntervalSinceNow))
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled, scenePhase == .active else { return }
+            store.processDueScheduledTransactions()
         }
         .onChange(of: security.isPasscodeEnabled) { _, enabled in
             isUnlocked = !enabled
@@ -133,16 +148,7 @@ struct ContentView: View {
             },
             set: { tab in
                 guard selectedTabRawValue != tab.rawValue else { return }
-                let currentTab = AppTab(rawValue: selectedTabRawValue) ?? .overview
-                if tab == .search, currentTab != .search {
-                    tabBeforeSearch = currentTab
-                } else if tab != .search {
-                    isSearchPresented = false
-                    isSearchFieldFocused = false
-                }
-                withAnimation(PocketLedgerMotion.quick(reduceMotion: reduceMotion)) {
-                    selectedTabRawValue = tab.rawValue
-                }
+                selectedTabRawValue = tab.rawValue
             }
         )
     }
@@ -250,25 +256,6 @@ struct ContentView: View {
             }
             .accessibilityIdentifier("tab-overview")
 
-            Tab(value: AppTab.search, role: .search) {
-                NavigationStack {
-                    GlobalSearchView(store: store, security: security, searchText: $searchText)
-                        .searchable(
-                            text: $searchText,
-                            isPresented: $isSearchPresented,
-                            placement: .toolbar,
-                            prompt: "Search accounts, transactions, descriptions…"
-                        )
-                        .searchFocused($isSearchFieldFocused)
-                        .toolbar {
-                            PocketLedgerToolbar(security: security) {
-                                AddTransactionToolbar(store: store, onAction: { addAction = $0 })
-                            }
-                        }
-                }
-            }
-            .accessibilityIdentifier("tab-search")
-
             Tab(
                 "Transactions",
                 systemImage: AppTab.transactions.systemImage,
@@ -313,16 +300,31 @@ struct ContentView: View {
                 )
             }
             .accessibilityIdentifier("tab-more")
+
+            Tab(value: AppTab.search, role: .search) {
+                NavigationStack {
+                    GlobalSearchView(store: store, security: security, searchText: $searchText)
+                        .searchable(
+                            text: $searchText,
+                            isPresented: $isSearchPresented,
+                            placement: .toolbar,
+                            prompt: "Search accounts, transactions, descriptions…"
+                        )
+                        .searchFocused($isSearchFieldFocused)
+                        .toolbar {
+                            PocketLedgerToolbar(security: security) {
+                                AddTransactionToolbar(store: store, onAction: { addAction = $0 })
+                            }
+                        }
+                }
+            }
+            .accessibilityIdentifier("tab-search")
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         .onChange(of: selectedTabRawValue) { _, rawValue in
-            guard rawValue == AppTab.search.rawValue else { return }
-            isSearchPresented = true
-            isSearchFieldFocused = true
-        }
-        .onChange(of: isSearchPresented) { _, isPresented in
-            guard !isPresented, selectedTabBinding.wrappedValue == .search else { return }
-            selectedTabBinding.wrappedValue = tabBeforeSearch
+            let searching = rawValue == AppTab.search.rawValue
+            isSearchPresented = searching
+            isSearchFieldFocused = searching
         }
         .tint(PocketLedgerTheme.accent)
         .preferredColorScheme(

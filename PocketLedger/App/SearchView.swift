@@ -40,6 +40,13 @@ enum FinanceSearch {
             transaction.date.formatted(.dateTime.year().month().day())
         ]
 
+        if transaction.loanActivity == .payment, let id = transaction.loanID, let loan = index.loan(with: id) {
+            searchable.append("Loan settlement \(loan.counterparty)")
+            if includeAmounts, let amount = transaction.loanPrincipalAmount {
+                searchable.append(amount.formatted)
+            }
+        }
+
         searchable.append(contentsOf: movements.flatMap { movement in
             var details = [movement.money.currency.rawValue,
                            index.categoryPath(for: transaction.categoryID(for: movement))]

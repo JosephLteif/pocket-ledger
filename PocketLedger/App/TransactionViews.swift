@@ -1349,7 +1349,7 @@ struct TransactionRow: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
-            "\(transaction.note), \(displaySubtitle), \(areBalancesRevealed ? displayAmountText : "Hidden amount")"
+            "\(rowTitle), \(displaySubtitle), \(areBalancesRevealed ? displayAmountText : "Hidden amount")"
         )
         .accessibilityHint(isSelectionMode && canSelectTransaction
             ? "Toggles transaction selection"
@@ -1502,7 +1502,7 @@ struct TransactionRow: View {
                 .background(accentColor.opacity(0.12), in: Circle())
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(transaction.note)
+                Text(rowTitle)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 Text(displaySubtitle)
@@ -1555,9 +1555,18 @@ struct TransactionRow: View {
         .contentShape(Rectangle())
     }
 
+    private var rowTitle: String {
+        guard transaction.loanActivity == .payment,
+              let id = transaction.loanID,
+              let loan = store.ledgerIndex.loan(with: id) else { return transaction.note }
+        return loan.counterparty
+    }
+
     private var rowSubtitle: String {
         let detail: String
-        if transaction.loanFundingMethod == .expenseSplit {
+        if transaction.loanActivity == .payment {
+            detail = transaction.outflows.isEmpty ? "Loan settlement received" : "Loan settlement paid"
+        } else if transaction.loanFundingMethod == .expenseSplit {
             detail = "Expense with loan"
         } else if transaction.loanID != nil {
             detail = transaction.loanFundingMethod == .expensePaidForBorrower
@@ -1626,6 +1635,15 @@ struct TransactionRow: View {
             ]
             .compactMap { $0 }
             .joined(separator: "\n")
+        }
+        if transaction.loanActivity == .payment, let amount = transaction.loanPrincipalAmount {
+            let sign = transaction.outflows.isEmpty ? "+" : "−"
+            let settled = "\(sign) \(amount.formatted)"
+            if let movement = transaction.outflows.first ?? transaction.inflows.first,
+               movement.money.currency != amount.currency {
+                return "\(settled)\n\(movement.money.formatted)"
+            }
+            return settled
         }
         return store.transactionSummary(transaction, reportingCurrency: reportingCurrency)
     }

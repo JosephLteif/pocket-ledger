@@ -143,10 +143,6 @@ enum LoanContactDataOperation {
 
 @MainActor
 final class LedgerStore: ObservableObject {
-    private static let balanceAdjustmentCategoryID = UUID(
-        uuidString: "6BFD8D43-EBD4-4B87-A024-A51032A440A1"
-    )!
-
     @Published private(set) var data: FinanceData
     @Published private(set) var lastActionStatus: String?
     @Published private(set) var proAccessRequired: ProFeature?
@@ -2323,7 +2319,7 @@ final class LedgerStore: ObservableObject {
 
         var updated = data
         if recordAsTransaction {
-            let categoryID = Self.balanceAdjustmentCategoryID
+            let categoryID = LedgerCategory.balanceAdjustmentID
             if let categoryIndex = updated.categories.firstIndex(where: { $0.id == categoryID }) {
                 updated.categories[categoryIndex].isArchived = false
             } else {

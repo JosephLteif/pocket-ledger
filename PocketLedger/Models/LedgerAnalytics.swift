@@ -133,22 +133,21 @@ struct LedgerIndex {
         return movements.contains { includesInTotals(accountID: $0.accountID) }
     }
 
-    func categoryIncludedInTotals(_ categoryID: UUID?) -> Bool {
-        guard let categoryID else { return true }
+    private var balanceAdjustmentOverride: Bool?
 
-        let ancestorIDs = categoryAncestorsByID[categoryID] ?? [categoryID]
-        for id in ancestorIDs {
-            guard let category = categoriesByID[id] else { break }
-            let categoryName = category.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if category.parentID == nil,
-               categoryName.caseInsensitiveCompare("Modified Bal.") == .orderedSame {
-                return false
-            }
-            if !category.includeInTotals {
-                return false
-            }
-        }
-        return true
+    func forMetrics(includeBalanceAdjustments: Bool) -> LedgerIndex {
+        var index = self
+        index.balanceAdjustmentOverride = includeBalanceAdjustments
+        return index
+    }
+
+    func categoryIncludedInTotals(_ categoryID: UUID?) -> Bool {
+        Self.categoryIsIncluded(
+            categoryID,
+            categoriesByID: categoriesByID,
+            categoryAncestorsByID: categoryAncestorsByID,
+            balanceAdjustmentOverride: balanceAdjustmentOverride
+        )
     }
 
     func categoryMatches(_ categoryID: UUID?, selectedCategoryID: UUID?) -> Bool {
@@ -295,7 +294,8 @@ struct LedgerIndex {
             currency: currency,
             accountsByID: accountsByID,
             categoriesByID: categoriesByID,
-            categoryAncestorsByID: categoryAncestorsByID
+            categoryAncestorsByID: categoryAncestorsByID,
+            balanceAdjustmentOverride: balanceAdjustmentOverride
         )
     }
 
@@ -426,17 +426,20 @@ struct LedgerIndex {
     private static func categoryIsIncluded(
         _ categoryID: UUID?,
         categoriesByID: [UUID: LedgerCategory],
-        categoryAncestorsByID: [UUID: [UUID]]
+        categoryAncestorsByID: [UUID: [UUID]],
+        balanceAdjustmentOverride: Bool?
     ) -> Bool {
         guard let categoryID else { return true }
         for id in categoryAncestorsByID[categoryID] ?? [categoryID] {
             guard let category = categoriesByID[id] else { break }
             let name = category.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if category.parentID == nil,
-               name.caseInsensitiveCompare("Modified Bal.") == .orderedSame {
-                return false
+            let isLegacyAdjustment = category.parentID == nil
+                && name.caseInsensitiveCompare("Modified Bal.") == .orderedSame
+            if let balanceAdjustmentOverride, id == LedgerCategory.balanceAdjustmentID || isLegacyAdjustment {
+                if !balanceAdjustmentOverride { return false }
+                continue
             }
-            if !category.includeInTotals { return false }
+            if isLegacyAdjustment || !category.includeInTotals { return false }
         }
         return true
     }
@@ -446,7 +449,8 @@ struct LedgerIndex {
         currency: LedgerCurrency,
         accountsByID: [UUID: Account],
         categoriesByID: [UUID: LedgerCategory],
-        categoryAncestorsByID: [UUID: [UUID]]
+        categoryAncestorsByID: [UUID: [UUID]],
+        balanceAdjustmentOverride: Bool? = nil
     ) -> [UUID?: Int64] {
         var amounts: [UUID?: Int64] = [:]
         let refundCategoryID = transaction.categoryID
@@ -457,7 +461,8 @@ struct LedgerIndex {
             guard categoryIsIncluded(
                     categoryID,
                     categoriesByID: categoriesByID,
-                    categoryAncestorsByID: categoryAncestorsByID
+                    categoryAncestorsByID: categoryAncestorsByID,
+                    balanceAdjustmentOverride: balanceAdjustmentOverride
                   ),
                   accountsByID[movement.accountID]?.includeInTotals == true,
                   let converted = financeConvertedMinorUnits(
@@ -475,7 +480,8 @@ struct LedgerIndex {
             guard categoryIsIncluded(
                     categoryID,
                     categoriesByID: categoriesByID,
-                    categoryAncestorsByID: categoryAncestorsByID
+                    categoryAncestorsByID: categoryAncestorsByID,
+                    balanceAdjustmentOverride: balanceAdjustmentOverride
                   ),
                   accountsByID[movement.accountID]?.includeInTotals == true,
                   let converted = financeConvertedMinorUnits(

@@ -143,6 +143,37 @@ final class FinanceModelTests: XCTestCase {
         XCTAssertEqual(month.accounts.first?.amount, 1_500)
         XCTAssertEqual(month.activityCounts[.expense], 1)
 
+        let adjustment = LedgerCategory(
+            id: LedgerCategory.balanceAdjustmentID, name: "Balance adjustments", includeInTotals: false
+        )
+        var adjustedData = data
+        adjustedData.categories.append(adjustment)
+        adjustedData.transactions.append(expense(february, 200, categoryID: adjustment.id))
+        adjustedData.transactions.append(LedgerTransaction(
+            date: february, note: "Correction", kind: .income, categoryID: adjustment.id,
+            outflows: [], inflows: [MoneyMovement(accountID: cash.id, money: Money(currency: .usd, minorUnits: 300))]
+        ))
+        let adjustedIndex = LedgerIndex(data: adjustedData, calendar: calendar)
+        func metrics(includeAdjustments: Bool) -> MetricsSnapshot {
+            MetricsSnapshot.make(
+                index: adjustedIndex.forMetrics(includeBalanceAdjustments: includeAdjustments),
+                interval: februaryInterval,
+                selectedCurrency: .usd,
+                selectedCategoryID: nil
+            )
+        }
+        let included = metrics(includeAdjustments: true)
+        XCTAssertEqual(included.expenses, 5_700)
+        XCTAssertEqual(included.income, 300)
+        XCTAssertEqual(included.filteredTransactions.count, 4)
+        XCTAssertEqual(included.accounts.first?.amount, 5_700)
+        XCTAssertEqual(included.spendingByCurrency[.usd], 5_700)
+        let excluded = metrics(includeAdjustments: false)
+        XCTAssertEqual(excluded.expenses, 1_500)
+        XCTAssertEqual(excluded.income, 0)
+        XCTAssertEqual(excluded.filteredTransactions.count, 1)
+        XCTAssertFalse(adjustedIndex.categoryIncludedInTotals(adjustment.id))
+
         let februarySubcategories = MetricsSnapshot.subcategoryBreakdown(
             index: index,
             categoryID: living.id,

@@ -748,6 +748,8 @@ struct ChangeAdjustment: Codable, Equatable {
 }
 
 struct LedgerCategory: Identifiable, Codable, Equatable {
+    static let balanceAdjustmentID = UUID(uuidString: "6BFD8D43-EBD4-4B87-A024-A51032A440A1")!
+
     let id: UUID
     var name: String
     var parentID: UUID?

@@ -131,6 +131,7 @@ struct MetricsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage(PocketLedgerTheme.balanceVisibilityKey) private var areBalancesRevealed = false
+    @AppStorage("metrics.includeBalanceAdjustments") private var includeBalanceAdjustments = false
 
     @State private var period: MetricsPeriod = .month
     @State private var selectedCurrency: LedgerCurrency = .usd
@@ -215,6 +216,7 @@ struct MetricsView: View {
         .onChange(of: customStart) { _, _ in refreshSnapshot() }
         .onChange(of: customEnd) { _, _ in refreshSnapshot() }
         .onChange(of: selectedCategoryID) { _, _ in refreshSnapshot() }
+        .onChange(of: includeBalanceAdjustments) { _, _ in refreshSnapshot() }
         .onChange(of: store.ledgerRevision) { _, _ in refreshSnapshot() }
         .onChange(of: proAccess.hasProAccess) { _, hasProAccess in
             guard !hasProAccess else { return }
@@ -342,6 +344,7 @@ struct MetricsView: View {
                                 )
                             }
                             .pickerStyle(.menu)
+                            Toggle("Include balance adjustments", isOn: $includeBalanceAdjustments)
                         }
                     }
                     .pocketListSurface()
@@ -702,7 +705,7 @@ struct MetricsView: View {
     private func refreshSnapshot() {
         withAnimation(PocketLedgerMotion.expressive(reduceMotion: reduceMotion)) {
             snapshot = MetricsSnapshot.make(
-                index: store.ledgerIndex,
+                index: store.ledgerIndex.forMetrics(includeBalanceAdjustments: includeBalanceAdjustments),
                 interval: interval,
                 selectedCurrency: selectedCurrency,
                 selectedCategoryID: selectedCategoryID
@@ -713,6 +716,7 @@ struct MetricsView: View {
     private func generateReport(transactionLimit: Int?) {
         guard proAccess.hasProAccess else { return }
         let currentSnapshot = snapshot
+        let index = store.ledgerIndex.forMetrics(includeBalanceAdjustments: includeBalanceAdjustments)
 
         let positiveCurrencyTotals = currentSnapshot.spendingByCurrency
             .filter { $0.value > 0 }
@@ -726,12 +730,12 @@ struct MetricsView: View {
         let selectedTransactions = transactionLimit.map { Array(allTransactions.prefix(max(0, $0))) }
             ?? allTransactions
         let reportTransactions = selectedTransactions.map { transaction in
-            let outflow = store.ledgerIndex.movementTotal(
+            let outflow = index.movementTotal(
                 transaction.outflows,
                 currency: selectedCurrency,
                 exchangeRate: transaction.exchangeRate
             )
-            let inflow = store.ledgerIndex.movementTotal(
+            let inflow = index.movementTotal(
                 transaction.inflows,
                 currency: selectedCurrency,
                 exchangeRate: transaction.exchangeRate
@@ -741,7 +745,7 @@ struct MetricsView: View {
             case .expense:
                 amount = Money(
                     currency: selectedCurrency,
-                    minorUnits: store.ledgerIndex.netExpenseAmount(transaction, currency: selectedCurrency)
+                    minorUnits: index.netExpenseAmount(transaction, currency: selectedCurrency)
                 ).formatted
             case .income:
                 amount = Money(currency: selectedCurrency, minorUnits: inflow).formatted
@@ -752,7 +756,7 @@ struct MetricsView: View {
                 date: transaction.date,
                 note: transaction.note,
                 kind: transaction.kind,
-                category: store.ledgerIndex.categoryPath(for: transaction.categoryID),
+                category: index.categoryPath(for: transaction.categoryID),
                 amount: amount
             )
         }
@@ -797,6 +801,11 @@ struct MetricsView: View {
 
 @MainActor
 private struct CategoryMetricsDetailView: View {
+    @AppStorage("metrics.includeBalanceAdjustments") private var includeBalanceAdjustments = false
+    private var metricsIndex: LedgerIndex {
+        store.ledgerIndex.forMetrics(includeBalanceAdjustments: includeBalanceAdjustments)
+    }
+
     @ObservedObject var store: LedgerStore
     @ObservedObject var security: AppSecurityService
     @ObservedObject private var proAccess = ProEntitlementStore.shared
@@ -1167,7 +1176,7 @@ private struct CategoryMetricsDetailView: View {
 
     private func transactionAmount(_ transaction: LedgerTransaction) -> Int64 {
         CategoryMetricsDetailSnapshot.expenseAmount(
-            transaction, index: store.ledgerIndex, categoryID: categoryID, currency: currency
+            transaction, index: metricsIndex, categoryID: categoryID, currency: currency
         ) ?? 0
     }
 
@@ -1181,7 +1190,7 @@ private struct CategoryMetricsDetailView: View {
 
     private func refreshSnapshot() {
         snapshot = CategoryMetricsDetailSnapshot.make(
-            index: store.ledgerIndex,
+            index: metricsIndex,
             categoryID: categoryID,
             currency: currency,
             anchorDate: anchorDate,

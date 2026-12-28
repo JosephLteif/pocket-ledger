@@ -36,36 +36,6 @@ enum ImportWizardCategoryBulkKind: String, Identifiable {
     var id: String { rawValue }
 }
 
-struct ImportPreparationInputs: Equatable {
-    let draftID: UUID
-    let tableID: String
-    let mapping: [ImportField: String?]
-    let defaultKind: TransactionKind
-    let defaultCurrency: LedgerCurrency
-    let defaultAccountID: UUID?
-    let defaultDestinationAccountID: UUID?
-    let createMissingAccounts: Bool
-    let createMissingCategories: Bool
-    let ledgerRevision: Int
-
-    init(draft: ImportDraft, ledgerRevision: Int) {
-        draftID = draft.id
-        tableID = draft.selectedTableID
-        mapping = draft.mapping
-        defaultKind = draft.defaultKind
-        defaultCurrency = draft.defaultCurrency
-        defaultAccountID = draft.defaultAccountID
-        defaultDestinationAccountID = draft.defaultDestinationAccountID
-        createMissingAccounts = draft.createMissingAccounts
-        createMissingCategories = draft.createMissingCategories
-        self.ledgerRevision = ledgerRevision
-    }
-
-    func matches(_ draft: ImportDraft, ledgerRevision: Int) -> Bool {
-        self == ImportPreparationInputs(draft: draft, ledgerRevision: ledgerRevision)
-    }
-}
-
 private struct ImportBuildInput: @unchecked Sendable {
     let table: ImportedTable
     let mapping: [ImportField: String?]

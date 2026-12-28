@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 enum DashboardWidget: String, CaseIterable, Codable, Hashable, Identifiable {
     case balance

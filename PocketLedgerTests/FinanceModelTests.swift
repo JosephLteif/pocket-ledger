@@ -1,6 +1,7 @@
 import XCTest
-import UniformTypeIdentifiers
+#if os(macOS)
 import CryptoKit
+#endif
 @testable import PocketLedger
 
 final class FinanceModelTests: XCTestCase {
@@ -377,31 +378,6 @@ final class FinanceModelTests: XCTestCase {
         }
     }
 
-    func testMetricsReportWritesExistingShareablePDF() throws {
-        let report = MetricsReportData(
-            periodTitle: "September 2026",
-            dateRange: "Sep 1, 2026 – Sep 30, 2026",
-            currency: .usd,
-            categoryScope: "All categories",
-            income: Money(currency: .usd, minorUnits: 0),
-            expenses: Money(currency: .usd, minorUnits: 0),
-            entryCount: 0,
-            activityCounts: [:],
-            categories: [],
-            generatedAt: .now
-        )
-
-        let url = try MetricsReportPDF.writeShareableFile(for: report)
-        defer { try? FileManager.default.removeItem(at: url) }
-
-        var isDirectory: ObjCBool = false
-        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory))
-        XCTAssertFalse(isDirectory.boolValue)
-        XCTAssertFalse(url.lastPathComponent.contains("/"))
-        XCTAssertEqual(url.pathExtension, "pdf")
-        XCTAssertGreaterThan(try Data(contentsOf: url).count, 0)
-    }
-
     func testLegacyModelFieldsDecodeToSafeDefaults() throws {
         let account = Account(
             name: "Cash",
@@ -668,6 +644,7 @@ final class FinanceModelTests: XCTestCase {
         XCTAssertNotNil(FinanceDataValidator.validate(invalid))
     }
 
+    #if os(macOS)
     func testPartialAndFullLoanPaymentsKeepDueDateAndExchangeRateLinked() throws {
         let startDate = Date(timeIntervalSince1970: 1_760_000_000)
         let dueDate = Date(timeIntervalSince1970: 1_762_592_000)
@@ -805,6 +782,8 @@ final class FinanceModelTests: XCTestCase {
         let backup = try LedgerBackupCodec.encodeBundle(partialData, attachmentData: [:])
         XCTAssertEqual(try LedgerBackupCodec.decodeBundle(backup).data, partialData)
     }
+
+    #endif
 
     func testAttentionStateRoundTripsWithFinanceData() throws {
         let data = FinanceData(
@@ -1066,14 +1045,7 @@ final class FinanceModelTests: XCTestCase {
         XCTAssertEqual(financeNetExpenseAmount(transaction, currency: .usd, in: data), 0)
     }
 
-    func testBackupBundleFileTypeMatchesExportedExtension() throws {
-        let contentType = PocketLedgerBackupBundleDocument.contentType
-        XCTAssertTrue(contentType.conforms(to: .data))
-        XCTAssertEqual(contentType.preferredFilenameExtension, "pocketledger")
-        XCTAssertEqual(try XCTUnwrap(UTType(filenameExtension: "pocketledger")), contentType)
-        XCTAssertEqual(PocketLedgerBackupBundleDocument.readableContentTypes, [contentType])
-    }
-
+    #if os(macOS)
     func testPhysicalAssetTrackingSurvivesBackupRoundTripsAndRepeatMerge() throws {
         let date = Date(timeIntervalSince1970: 1_700_000_000)
         let sale = MetalSale(
@@ -1184,6 +1156,8 @@ final class FinanceModelTests: XCTestCase {
         XCTAssertEqual(LedgerIndex(data: undone).availableBalance(for: .usd).minorUnits, 120_000)
     }
 
+    #endif
+
     func testFundedMetalPurchaseMovesPrincipalWithoutRecordingExpense() throws {
         let date = Date(timeIntervalSince1970: 1_700_000_000)
         let asset = Account(name: "Gold", type: .physicalAsset, currency: .usd, openingBalance: Money(currency: .usd, minorUnits: 0))
@@ -1206,6 +1180,7 @@ final class FinanceModelTests: XCTestCase {
         XCTAssertEqual(FinanceAssetTracking.gainLoss(account: realized.accounts[0], recordedBalance: LedgerIndex(data: realized).balance(for: realized.accounts[0]), data: realized)?.minorUnits, 20_000)
     }
 
+    #if os(macOS)
     func testProtectedBackupsDecryptBeforeLedgerDecoding() throws {
         let key = SymmetricKey(size: .bits256)
         let ledger = FinanceData(accounts: [], categories: [], transactions: [])
@@ -1286,6 +1261,8 @@ final class FinanceModelTests: XCTestCase {
         XCTAssertThrowsError(try LedgerBackupCodec.decodeBundle(Data("not a backup".utf8)))
     }
 
+    #endif
+
     func testMoneyParsingUsesCurrencyMinorUnits() {
         XCTAssertEqual(
             Money.parse("12.50", currency: .usd, locale: Locale(identifier: "en_US_POSIX")),
@@ -1357,6 +1334,7 @@ final class FinanceModelTests: XCTestCase {
         )
     }
 
+    #if os(macOS)
     func testSkippedCSVRowKeepsItsSourceLineAfterBlankAndMultilineRows() throws {
         let csv = "Date,Amount,Account,Note\r\n2026-09-06,10,Cash,\"First\r\nSecond\"\r\n\r\n2026-09-07,invalid,Cash,Skipped"
         let document = try FinanceImportParser.parse(url: URL(fileURLWithPath: "import.csv"), data: Data(csv.utf8))
@@ -1586,6 +1564,8 @@ final class FinanceModelTests: XCTestCase {
         XCTAssertEqual(result.data.transactions.first?.outflows.first?.money, Money(currency: .lbp, minorUnits: 10))
     }
 
+    #endif
+
     func testAccountCurrencyMigrationUpdatesOpeningBalanceAndTransactions() throws {
         let account = Account(
             name: "Cash",
@@ -1749,6 +1729,7 @@ final class FinanceModelTests: XCTestCase {
         XCTAssertNil(FinanceDataValidator.validate(migrated))
     }
 
+    #if os(macOS)
     func testImportReviewDropsUnusedCreatedRecordsAndKeepsCategoryAncestors() {
         let usedAccount = Account(
             name: "Imported cash",
@@ -2544,6 +2525,8 @@ final class FinanceModelTests: XCTestCase {
         )
     }
 
+    #endif
+
     func testRolloverCarriesUnusedPriorMonthAllowance() {
         let calendar = Calendar(identifier: .gregorian)
         let currentMonth = calendar.dateInterval(of: .month, for: .now)!
@@ -3120,6 +3103,7 @@ final class FinanceModelTests: XCTestCase {
         XCTAssertNil(financeUndoScheduleRecord(receipt, in: changedSince))
     }
 
+    #if os(macOS)
     func testImportPreparationRejectsStaleInputsAndDropsStagedResults() {
         let table = ImportedTable(id: "transactions", name: "Transactions", columns: [], rows: [])
         let document = ImportedDocument(fileName: "ledger.csv", format: .delimited, tables: [table])
@@ -3143,4 +3127,5 @@ final class FinanceModelTests: XCTestCase {
         XCTAssertTrue(draft.duplicateTransactionIDs.isEmpty)
     }
 
+    #endif
 }

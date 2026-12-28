@@ -1,3 +1,4 @@
+#if os(macOS)
 import XCTest
 @testable import PocketLedger
 
@@ -49,3 +50,4 @@ final class DashboardPreferencesTests: XCTestCase {
         XCTAssertEqual(reloaded.disabledWidgets, [.cashFlow])
     }
 }
+#endif

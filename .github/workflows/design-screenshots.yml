@@ -16,6 +16,12 @@ jobs:
       - name: Check out selected commit
         uses: actions/checkout@v7
 
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
       - name: Cache Swift package data
         uses: actions/cache@v4
         with:

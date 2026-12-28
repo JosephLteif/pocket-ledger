@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       run_simulator_tests:
-        description: Run the iPhone Simulator test job (adds about 9 minutes)
+        description: Run Swift, shared Kotlin and iPhone simulator integration tests in parallel
         required: false
         default: false
         type: boolean
@@ -21,15 +21,28 @@ permissions:
   contents: read
 
 jobs:
+  test-logic:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_simulator_tests }}
+    uses: ./.github/workflows/logic-tests.yml
+
   build-and-package:
     name: Build selected iPhone IPA variants
-    needs: test-ios
-    if: always() && (needs.test-ios.result == 'success' || needs.test-ios.result == 'skipped')
+    needs: [test-logic, test-ios]
+    if: >-
+      !cancelled() &&
+      (!inputs.run_simulator_tests ||
+       (needs.test-logic.result == 'success' && needs.test-ios.result == 'success'))
     runs-on: xcode-27
 
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
 
       - name: Cache Swift package data
         uses: actions/cache@v4
@@ -206,13 +219,19 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   test-ios:
-    name: Run iOS tests
+    name: iPhone integration tests
     runs-on: xcode-27
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_simulator_tests }}
 
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
 
       - name: Cache Swift package data
         uses: actions/cache@v4
@@ -238,45 +257,53 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
 
-      - name: Compile unit tests and boot an iPhone simulator
+      - name: Identify simulator toolchain
+        id: toolchain
+        run: |
+          echo "version=$(xcodebuild -version | awk '/Build version/ {print $3}')-$(xcrun --sdk iphonesimulator --show-sdk-build-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore compatible Xcode compilation results
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/SimulatorCompilationCache
+          key: simulator-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ hashFiles('project.yml', 'shared/build.gradle.kts', 'build.gradle.kts') }}-${{ github.sha }}
+          restore-keys: |
+            simulator-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ hashFiles('project.yml', 'shared/build.gradle.kts', 'build.gradle.kts') }}-
+
+      - name: Compile integration tests for the selected iPhone simulator
+        timeout-minutes: 45
         run: |
           set -euo pipefail
           SIMULATOR_ID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ && $2 ~ /^[A-Fa-f0-9-]+$/ { print $2; exit }')"
           test -n "$SIMULATOR_ID" || { echo "No available iPhone simulator found"; exit 1; }
           echo "SIMULATOR_ID=$SIMULATOR_ID" >> "$GITHUB_ENV"
 
-          if ! xcrun simctl list devices available | grep -F "$SIMULATOR_ID" | grep -F "(Booted)" > /dev/null; then
-            xcrun simctl boot "$SIMULATOR_ID"
-          fi
-          xcrun simctl bootstatus "$SIMULATOR_ID" -b > "$RUNNER_TEMP/simulator-boot.log" 2>&1 &
-          simulator_boot_pid=$!
-
-          build_status=0
           xcodebuild \
             -project PocketLedger.xcodeproj \
             -scheme PocketLedger \
             -configuration Debug \
             -sdk iphonesimulator \
-            -destination "generic/platform=iOS Simulator" \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
             -derivedDataPath "$RUNNER_TEMP/TestDerivedData" \
             -clonedSourcePackagesDirPath "$HOME/Library/Developer/Xcode/SourcePackages" \
+            -showBuildTimingSummary \
+            ONLY_ACTIVE_ARCH=YES \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            COMPILATION_CACHE_ENABLE_CACHING=YES \
+            COMPILATION_CACHE_CAS_PATH="$RUNNER_TEMP/SimulatorCompilationCache" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="" \
-            build-for-testing 2>&1 | tee "$RUNNER_TEMP/xcodebuild-tests.log" || build_status=$?
+            -only-testing:PocketLedgerTests \
+            build-for-testing 2>&1 | tee "$RUNNER_TEMP/xcodebuild-tests.log"
 
-          if [ "$build_status" -ne 0 ]; then
-            kill "$simulator_boot_pid" 2>/dev/null || true
-            exit "$build_status"
-          fi
+      - name: Boot the selected iPhone simulator
+        timeout-minutes: 10
+        run: xcrun simctl bootstatus "$SIMULATOR_ID" -b
 
-          simulator_boot_status=0
-          wait "$simulator_boot_pid" || simulator_boot_status=$?
-          cat "$RUNNER_TEMP/simulator-boot.log"
-          exit "$simulator_boot_status"
-
-      - name: Run logic tests
+      - name: Run iPhone integration tests
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           test -n "$SIMULATOR_ID" || { echo "The test simulator was not selected"; exit 1; }
@@ -294,4 +321,4 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="" \
             test-without-building \
-            -only-testing:PocketLedgerTests 2>&1 | tee "$RUNNER_TEMP/xcodebuild-logic-tests.log"
+            -only-testing:PocketLedgerTests 2>&1 | tee "$RUNNER_TEMP/xcodebuild-integration-tests.log"

@@ -21,21 +21,41 @@ Read the full [privacy policy](https://josephlteif.github.io/pocket-ledger/priva
 
 ## Platforms
 
-The current project configuration targets iOS 26. The app is native SwiftUI and the generated Xcode project uses the Pocket Ledger name.
+Pocket Ledger targets iOS 26 with SwiftUI. The Android module currently shows a read-only example using the same Kotlin Multiplatform calculation. It has no access to your iOS ledger. See [the cross-platform plan](CROSS_PLATFORM_PLAN.md) for release gates.
+
+## Run the shared calculation
+
+Use JDK 21 and the checked-in Gradle wrapper. On Windows, replace `sh ./gradlew` with `.\gradlew.bat`.
+
+- Run `sh ./gradlew :shared:jvmTest` to test signed minor-unit totals and overflow handling.
+- With Android SDK 35 and Build Tools 35.0.0 installed, set `ANDROID_HOME` and run `sh ./gradlew :androidApp:assembleDebug`. The APK is in `androidApp/build/outputs/apk/debug/`. The sample adds 1,250 and −350 minor units and should show 900.
+- On macOS, run `xcodegen generate --spec project.yml` and build the PocketLedger scheme in Xcode. The app build phase invokes Gradle for the selected device or simulator SDK. Debug builds compare available balances against Kotlin after Swift filters accounts and values assets. Swift remains authoritative.
+
+## Test without a simulator
+
+Run **Ledger logic tests** in Actions for the routine checks. Swift runs on macOS and Kotlin runs on Linux in parallel. Neither job boots a simulator or packages an app.
+
+- Run `swift test` on macOS to cover the Swift models, imports, backup codecs, dashboard preferences and checkpoint files. Linux runs the portable subset without Apple's frameworks. Use `--scratch-path` to keep build files outside the repository.
+- Run `sh ./gradlew :shared:jvmTest` for shared arithmetic.
+- Put new host tests in `PocketLedgerTests/`. Reserve `PocketLedgerTests/iOS/` for behavior that needs the app, including SwiftData, registered file types, PDF generation, navigation and the Kotlin framework bridge.
+
+For a tested IPA, enable `run_simulator_tests` in **Build unsigned iOS IPAs**. Both logic jobs run alongside the simulator job. Packaging waits for all three to pass. Leaving the option off preserves the build-only path.
+
+The simulator job caches Xcode compilation results by architecture, Xcode version, simulator SDK and project configuration. Xcode checks compilation inputs before reusing each result. Compare the compile step's build timing summary, simulator boot time and test duration separately on cold and warm runs.
 
 ## Build an unsigned iOS artifact
 
-The **Build unsigned iOS IPA** workflow uses the hosted `xcode-27` macOS runner and selects Xcode 27.2. XcodeGen creates the Xcode project from `project.yml`; the workflow builds the iPhone app without Apple signing credentials, uploads a short-lived IPA artifact, and can optionally build a separate sandbox app or run Simulator tests.
+The **Build unsigned iOS IPAs** workflow selects Xcode 27.2 on the hosted `xcode-27` macOS runner. XcodeGen creates the project from `project.yml`. The workflow builds without Apple signing credentials and uploads a short-lived IPA artifact.
 
 1. Open the project’s Actions page.
-2. Select **Build unsigned iOS IPA** and choose **Run workflow**.
+2. Select **Build unsigned iOS IPAs** and choose **Run workflow**.
 3. Download the artifact from the completed run.
 
 The unsigned artifact is for development and sideloading; it is not an App Store distribution build. Apple signing, App Store metadata, and on-device behavior require separate Apple-side setup and review.
 
 ## Build an isolated sandbox sideload
 
-The **Build Pocket Ledger Sandbox IPA** workflow creates a second installable app with bundle ID `com.josephlteif.pocketledger.sandbox` and app group `group.com.josephlteif.pocketledger.sandbox`. It uses a separate storage container and can sit beside the normal `com.josephlteif.pocketledger` app, so test transactions do not mix with the ledger you use every day. Run it from the Actions page and install its uploaded IPA through your sideloading tool.
+Enable `include_sandbox` in **Build unsigned iOS IPAs** to create a second installable app with bundle ID `com.josephlteif.pocketledger.sandbox` and app group `group.com.josephlteif.pocketledger.sandbox`. It uses a separate storage container and can sit beside the normal `com.josephlteif.pocketledger` app, so test transactions do not mix with the ledger you use every day.
 
 ## Project layout
 

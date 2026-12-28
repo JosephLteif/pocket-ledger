@@ -32,3 +32,8 @@ fastlane/session/
 .DS_Store
 .idea/
 .vscode/
+
+# Gradle and Android local state
+.gradle/
+.kotlin/
+local.properties

@@ -1,5 +1,27 @@
 import Foundation
 
+enum FinanceAttentionDestination: Hashable {
+    case uncategorizedTransactions
+    case transferTransactions
+    case scheduledTransactions
+    case budgets
+}
+
+enum FinanceAttentionSeverity: Hashable {
+    case notice
+    case warning
+}
+
+struct FinanceAttentionItem: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let detail: String
+    let systemImage: String
+    let severity: FinanceAttentionSeverity
+    let count: Int
+    let destination: FinanceAttentionDestination
+}
+
 struct MetricsCategorySnapshot: Identifiable {
     let id: String
     let categoryID: UUID?

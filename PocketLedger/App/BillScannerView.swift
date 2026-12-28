@@ -6,69 +6,6 @@ import UIKit
 import UniformTypeIdentifiers
 import Vision
 
-struct BillLineItem: Identifiable, Equatable, Sendable {
-    let id: UUID
-    var name: String
-    var quantity: Int
-    var unitPriceText: String
-    var lineTotalText: String
-    var lineTotalOverrideText: String? = nil
-    var isSelected: Bool
-    private let initialQuantity: Int
-    private let initialUnitPriceText: String
-
-    init(
-        id: UUID = UUID(),
-        name: String,
-        quantity: Int = 1,
-        unitPriceText: String = "",
-        lineTotalText: String = "",
-        isSelected: Bool = true
-    ) {
-        let normalizedQuantity = max(quantity, 1)
-        self.id = id
-        self.name = name
-        self.quantity = normalizedQuantity
-        self.unitPriceText = unitPriceText
-        self.lineTotalText = lineTotalText
-        self.isSelected = isSelected
-        self.initialQuantity = normalizedQuantity
-        self.initialUnitPriceText = unitPriceText
-    }
-
-    func total(in currency: LedgerCurrency, locale: Locale = .current) -> Money? {
-        let multiplier = Int64(max(quantity, 1))
-
-        if let lineTotalOverrideText {
-            guard let lineTotal = Money.parse(lineTotalOverrideText, currency: currency, locale: locale),
-                  lineTotal.minorUnits > 0 else {
-                return nil
-            }
-            return lineTotal
-        }
-
-        if quantity == initialQuantity,
-           unitPriceText == initialUnitPriceText,
-           let lineTotal = Money.parse(lineTotalText, currency: currency, locale: locale),
-           lineTotal.minorUnits > 0 {
-            return lineTotal
-        }
-
-        if let unitPrice = Money.parse(unitPriceText, currency: currency, locale: locale),
-           unitPrice.minorUnits > 0 {
-            let (minorUnits, overflow) = unitPrice.minorUnits.multipliedReportingOverflow(by: multiplier)
-            guard !overflow else { return nil }
-            return Money(currency: currency, minorUnits: minorUnits)
-        }
-
-        guard let lineTotal = Money.parse(lineTotalText, currency: currency, locale: locale),
-              lineTotal.minorUnits > 0 else {
-            return nil
-        }
-        return lineTotal
-    }
-}
-
 private struct BillScanResult: Sendable {
     let payment: BillScannerParser.Payment
     var items: [LedgerCurrency: [BillLineItem]]

@@ -1,4 +1,7 @@
 import Foundation
+#if DEBUG && os(iOS)
+import LedgerShared
+#endif
 
 struct LedgerIndex {
     struct MonthCategoryCurrencyKey: Hashable {
@@ -235,9 +238,14 @@ struct LedgerIndex {
     }
 
     func availableBalance(for currency: LedgerCurrency) -> Money {
-        let total = activeAccounts
-            .filter { $0.currency == currency && $0.type != .loan && $0.includeInTotals }
-            .reduce(Int64.zero) { $0 + valuation(for: $1).minorUnits }
+        let accounts = activeAccounts.filter { $0.currency == currency && $0.type != .loan && $0.includeInTotals }
+        let amounts = accounts.map { valuation(for: $0).minorUnits }
+        let total = amounts.reduce(Int64.zero, +)
+        #if DEBUG && os(iOS)
+        let inputs = amounts.map { KotlinLong(longLong: $0) }
+        let shared = LedgerTotals.shared.sumMinorUnits(amounts: inputs)
+        assert(shared?.int64Value == total, "Shared available balance differs from Swift")
+        #endif
         return Money(currency: currency, minorUnits: total)
     }
 

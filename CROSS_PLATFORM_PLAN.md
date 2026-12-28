@@ -14,7 +14,7 @@ Keep SwiftUI on iOS and use Jetpack Compose on Android. Share financial rules th
 - [x] Distinguish unavailable storage from a fresh install. Prevent redirection to a second ledger if the shared store fails.
 - [x] Preserve the last good snapshot if a receipt cannot be read. Reject incomplete or duplicate receipt files in recovery snapshots and stop restores on file write failures. Retain explicit missing-file placeholders from older imports.
 - [x] Add isolated tests for storage failures, receipt recovery and reopening a saved ledger.
-- [ ] Run `PocketLedgerTests/FinanceStorageTests` and the existing backup tests on an iOS simulator. Verify that unlocking and relaunching recovers from inaccessible storage without running setup or clearing reminders.
+- [ ] Run the backup codec tests on the macOS host and `PocketLedgerTests/FinanceStorageTests` on an iOS simulator. Verify that unlocking and relaunching recovers from inaccessible storage without running setup or clearing reminders.
 - [x] Before rewriting an older ledger payload, save its original bytes and receipts to a separate protected checkpoint. Verify each file by reading it back. Stop both app and Shortcut writes if verification fails.
 - [x] Exercise interrupted checkpoint creation, retry after publication, changed bytes, missing receipts and blocked destinations in portable tests.
 - [x] Check an older Swift model's encoded ledger against the current decoder, checkpoint and encoder.
@@ -37,9 +37,14 @@ Before enabling a production version increase, provide checkpoint retention and 
 
 ## Phase 2 — Connect the shared engine
 
-- [ ] Add Gradle modules for `shared` and `androidApp` alongside the existing iOS project. Keep platform APIs out of common code.
-- [ ] Link the shared framework through the existing XcodeGen project. Build for simulator and device. Add shared tests and Android APK builds to CI and retain both IPA workflows.
-- [ ] Pass immutable inputs from Swift and Kotlin to one read-only total calculation. Keep SwiftData and receipt access in Swift.
+- [x] Add Gradle modules for `shared` and `androidApp` alongside the existing iOS project. Keep platform APIs out of common code.
+- [x] Wire the static LedgerShared framework into XcodeGen and add shared tests and Android APK builds to CI. Keep normal, sandbox and screenshot builds configured.
+- [x] Pass single-currency amounts to a read-only Kotlin total. The Android sample uses synthetic amounts. Debug iOS builds compare the Kotlin result against the Swift available balance. Swift owns persistence and remains authoritative.
+- [x] Run the JVM tests, build a debug APK and verify its signature, launcher and SDK levels locally.
+- [x] Split host Swift and Kotlin tests from iOS integration tests. Check that all 115 original test methods are retained and add a simulator balance comparison.
+- [ ] Compare cold and warm simulator compilation, boot and test durations after the workflow is published. Verify that a failed host or simulator job blocks packaging.
+- [ ] Build this revision on macOS for simulator and device. Exercise the Swift/Kotlin comparison with the existing available balance tests. Verify the normal and sandbox IPAs and Android workflow artifact.
+- [x] Launch the sample on Android 15 (API 35). Verified the foreground activity and on-screen total of 900 minor units on 2026-12-28. This checks the shared calculation only.
 
 ## Phase 3 — Prove equivalent results
 

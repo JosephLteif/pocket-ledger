@@ -83,6 +83,11 @@ enum LedgerBackupCodec {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let backup = try decoder.decode(PocketLedgerBackupBundle.self, from: data)
+        let receiptIDs = Set(backup.attachments.map(\.id))
+        guard receiptIDs.count == backup.attachments.count,
+              receiptIDs.isSubset(of: Set(backup.data.attachments.map(\.id))) else {
+            throw FinanceImportError.invalidFile("This backup contains duplicate or unrecognized receipt files.")
+        }
         guard backup.format == PocketLedgerBackupBundle.format,
               backup.version <= PocketLedgerBackupBundle.currentVersion else {
             throw FinanceImportError.invalidFile("This Pocket Ledger backup bundle version is not supported.")

@@ -144,17 +144,22 @@ enum LoanContactDataOperation {
 @MainActor
 final class LedgerStore: ObservableObject {
     @Published private(set) var data: FinanceData
+    @Published private(set) var storageUnavailable: Bool
     @Published private(set) var lastActionStatus: String?
     @Published private(set) var proAccessRequired: ProFeature?
     @Published private(set) var ledgerRevision = 0
     @Published private(set) var metalPriceFailures: Set<PreciousMetal> = []
     @Published private(set) var metalPriceRefreshes: Set<PreciousMetal> = []
 
-    private let storage = FinanceStorage(context: "main-app")
+    private let storage: FinanceStorage
     private let hasProAccess: () -> Bool
     private(set) var ledgerIndex: LedgerIndex
 
-    init(hasProAccess: @escaping () -> Bool = { ProEntitlementStore.shared.hasProAccess }) {
+    init(
+        storage: FinanceStorage = FinanceStorage(context: "main-app"),
+        hasProAccess: @escaping () -> Bool = { ProEntitlementStore.shared.hasProAccess }
+    ) {
+        self.storage = storage
         self.hasProAccess = hasProAccess
         var loadedData = storage.load()
         #if DEBUG
@@ -165,12 +170,13 @@ final class LedgerStore: ObservableObject {
         }
         #endif
         data = loadedData
+        storageUnavailable = storage.loadStatus == .unavailable
         ledgerIndex = LedgerIndex(data: loadedData)
         ledgerRevision = 1
     }
 
     var storageAvailable: Bool {
-        storage.isPersistent && !storage.isCorrupted
+        !storageUnavailable && !storage.isCorrupted
     }
 
     var hasRecoverySnapshot: Bool {
@@ -182,6 +188,7 @@ final class LedgerStore: ObservableObject {
     }
 
     var storageStatus: String {
+        if storageUnavailable { return "Persistent database unavailable" }
         if storage.isCorrupted {
             return "Persistent database could not be decoded; restore or reset required"
         }
@@ -1902,8 +1909,7 @@ final class LedgerStore: ObservableObject {
         attachmentFiles: [UUID: Data] = [:],
         preservingRecoverySnapshot: Bool = false
     ) -> Bool {
-        let prepared = materializeAttachments(in: imported, files: attachmentFiles)
-        guard validateImportedData(prepared) else { return false }
+        guard validateImportedData(imported) else { return false }
         if !preservingRecoverySnapshot,
            !storage.isCorrupted,
            !storage.writeRecoverySnapshot(data) {
@@ -1911,7 +1917,7 @@ final class LedgerStore: ObservableObject {
             return false
         }
         let oldPaths = Set(data.attachments.map(\.relativePath))
-        guard persist(prepared, successMessage: "Ledger restored", allowingCorruptedReplacement: true) else {
+        guard persistImport(imported, files: attachmentFiles, replacing: true) else {
             return false
         }
         for path in oldPaths {
@@ -1935,7 +1941,6 @@ final class LedgerStore: ObservableObject {
 
     @discardableResult
     func mergeData(_ imported: FinanceData, attachmentFiles: [UUID: Data] = [:]) -> Bool {
-        let imported = materializeAttachments(in: imported, files: attachmentFiles)
         var updated = data
         let accountIDs = Set(updated.accounts.map(\.id))
         let categoryIDs = Set(updated.categories.map(\.id))
@@ -1994,7 +1999,7 @@ final class LedgerStore: ObservableObject {
         }
 
         guard validateImportedData(updated) else { return false }
-        return persist(updated, successMessage: "Import completed", allowingAssetActivity: true)
+        return persistImport(updated, files: attachmentFiles, replacing: false)
     }
 
     @discardableResult
@@ -2103,25 +2108,50 @@ final class LedgerStore: ObservableObject {
         }
     }
 
-    private func materializeAttachments(in imported: FinanceData, files: [UUID: Data]) -> FinanceData {
+    private func persistImport(_ imported: FinanceData, files: [UUID: Data], replacing: Bool) -> Bool {
         var prepared = imported
-        for index in prepared.attachments.indices {
-            let attachment = prepared.attachments[index]
-            if let file = files[attachment.id],
-               let relativePath = try? storage.storeAttachment(
-                   file,
-                   fileExtension: URL(fileURLWithPath: attachment.fileName).pathExtension
-               ) {
-                prepared.attachments[index].relativePath = relativePath
-            } else {
-                prepared.attachments[index].relativePath = "missing-\(attachment.id.uuidString)"
+        var stagedPaths: [String] = []
+        var saved = false
+        defer {
+            if !saved {
+                for path in stagedPaths { storage.deleteAttachment(relativePath: path) }
             }
         }
-        return prepared
+        // Merges append new attachments after the existing ones.
+        let start = replacing ? 0 : data.attachments.count
+        for index in start..<prepared.attachments.count {
+            let attachment = prepared.attachments[index]
+            guard let file = files[attachment.id] else {
+                prepared.attachments[index].relativePath = "missing-\(attachment.id.uuidString)"
+                continue
+            }
+            do {
+                let path = try storage.storeAttachment(
+                    file,
+                    fileExtension: URL(fileURLWithPath: attachment.fileName).pathExtension
+                )
+                stagedPaths.append(path)
+                prepared.attachments[index].relativePath = path
+            } catch {
+                lastActionStatus = "Import stopped because a receipt could not be saved. Your ledger is unchanged."
+                return false
+            }
+        }
+        saved = persist(
+            prepared,
+            successMessage: replacing ? "Ledger restored" : "Import completed",
+            allowingCorruptedReplacement: replacing,
+            allowingAssetActivity: !replacing
+        )
+        return saved
     }
 
     func reload() {
-        replaceData(storage.load())
+        let loaded = storage.load()
+        let unavailable = storage.loadStatus == .unavailable
+        if storageUnavailable != unavailable { storageUnavailable = unavailable }
+        guard storageAvailable else { return }
+        replaceData(loaded)
     }
 
     func account(with id: UUID) -> Account? {
@@ -2560,10 +2590,16 @@ final class LedgerStore: ObservableObject {
             allowingCorruptedReplacement: allowingCorruptedReplacement
         )
         guard persisted else {
+            if storage.checkpointFailed {
+                lastActionStatus = "Your ledger is unchanged. Check free space and receipt availability, then retry the upgrade backup."
+                return false
+            }
             if storage.saveConflict {
-                replaceData(storage.load())
+                reload()
                 let action = successMessage ?? "Daily physical asset history"
-                lastActionStatus = "\(action) was not saved because the ledger changed in another surface. Reloaded the latest data."
+                lastActionStatus = storageAvailable
+                    ? "\(action) was not saved because the ledger changed in another surface. Reloaded the latest data."
+                    : "\(action) was not saved because the latest ledger could not be loaded."
                 return false
             }
             let reason = storage.isCorrupted

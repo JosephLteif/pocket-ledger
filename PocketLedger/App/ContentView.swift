@@ -25,15 +25,25 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     private var nextScheduledDate: Date? {
-        guard scenePhase == .active else { return nil }
+        guard scenePhase == .active, store.storageAvailable else { return nil }
         return store.data.scheduledTransactions.lazy.filter(\.isEnabled).map(\.nextRunDate).min()
     }
 
     var body: some View {
         ZStack {
-            unlockedContent
-                .allowsHitTesting(!(security.isPasscodeEnabled && !isUnlocked))
-                .accessibilityHidden(security.isPasscodeEnabled && !isUnlocked)
+            Group {
+                if store.storageUnavailable {
+                    ContentUnavailableView(
+                        "Ledger unavailable",
+                        systemImage: "lock.doc",
+                        description: Text("Unlock your device and reopen Pocket Ledger. Do not delete the app.")
+                    )
+                } else {
+                    unlockedContent
+                }
+            }
+            .allowsHitTesting(!(security.isPasscodeEnabled && !isUnlocked))
+            .accessibilityHidden(security.isPasscodeEnabled && !isUnlocked)
 
             if security.isPasscodeEnabled && !isUnlocked {
                 AppLockView(security: security, isUnlocked: $isUnlocked)
@@ -45,6 +55,7 @@ struct ContentView: View {
                 security.refresh()
                 store.reload()
                 Task { await proAccess.refreshEntitlements() }
+                guard store.storageAvailable else { return }
                 openPendingQuickExpense()
                 store.processDueScheduledTransactions()
                 openPendingReminder()
@@ -104,6 +115,7 @@ struct ContentView: View {
         .task {
             await proAccess.refreshEntitlements()
             areBalancesRevealed = false
+            guard store.storageAvailable else { return }
             openPendingIntentSearch()
             openPendingIntentTransaction()
             openPendingIntentTemplate()

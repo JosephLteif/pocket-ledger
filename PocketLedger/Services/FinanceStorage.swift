@@ -20,6 +20,7 @@ final class FinanceStorage {
 
     enum LoadStatus {
         case notLoaded
+        case unavailable
         case empty
         case loaded
         case corrupted
@@ -27,11 +28,13 @@ final class FinanceStorage {
 
     private let modelContainer: ModelContainer?
     private let databaseURL: URL?
+    private let payloadVersion: Int
     private let storageLocation: StorageLocation
     private let attachmentDirectory: URL?
     private let recoverySnapshotURL: URL?
     private(set) var loadStatus: LoadStatus = .notLoaded
     private(set) var saveConflict = false
+    private(set) var checkpointFailed = false
     private var loadedSnapshot: (data: FinanceData, payload: Data)?
 
     private struct RecoveryAttachment: Codable {
@@ -44,67 +47,60 @@ final class FinanceStorage {
         let attachments: [RecoveryAttachment]
     }
 
-    init(context _: String) {
-        if let groupURL = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: Self.appGroupIdentifier
-        ) {
-            let sharedDatabaseURL = groupURL.appendingPathComponent("PocketLedger.sqlite")
-            if let sharedContainer = Self.makeModelContainer(at: sharedDatabaseURL) {
-                modelContainer = sharedContainer
-                databaseURL = sharedDatabaseURL
-                storageLocation = .appGroup
-                attachmentDirectory = Self.makeAttachmentDirectory(
-                    at: groupURL.appendingPathComponent("PocketLedgerAttachments", isDirectory: true)
-                )
-                recoverySnapshotURL = groupURL.appendingPathComponent("PocketLedger-last-good.json")
-                return
-            }
-        }
-
-        guard let applicationSupportURL = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first else {
-            modelContainer = nil
-            databaseURL = nil
-            storageLocation = .unavailable
-            attachmentDirectory = nil
-            recoverySnapshotURL = nil
-            return
-        }
-
-        let localDirectory = applicationSupportURL.appendingPathComponent("PocketLedger", isDirectory: true)
-        do {
-            try FileManager.default.createDirectory(
-                at: localDirectory,
-                withIntermediateDirectories: true
-            )
-        } catch {
-            modelContainer = nil
-            databaseURL = nil
-            storageLocation = .unavailable
-            attachmentDirectory = nil
-            recoverySnapshotURL = nil
-            return
-        }
-
-        let localDatabaseURL = localDirectory.appendingPathComponent("PocketLedger.sqlite")
-        guard let localContainer = Self.makeModelContainer(at: localDatabaseURL) else {
-            modelContainer = nil
-            databaseURL = nil
-            storageLocation = .unavailable
-            attachmentDirectory = nil
-            recoverySnapshotURL = nil
-            return
-        }
-
-        modelContainer = localContainer
-        databaseURL = localDatabaseURL
-        storageLocation = .local
-        attachmentDirectory = Self.makeAttachmentDirectory(
-            at: localDirectory.appendingPathComponent("Attachments", isDirectory: true)
+    convenience init(context _: String) {
+        let files = FileManager.default
+        self.init(
+            groupDirectory: files.containerURL(forSecurityApplicationGroupIdentifier: Self.appGroupIdentifier),
+            localDirectory: files.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+                .first?.appendingPathComponent("PocketLedger", isDirectory: true)
         )
-        recoverySnapshotURL = localDirectory.appendingPathComponent("PocketLedger-last-good.json")
+    }
+
+    init(groupDirectory: URL?, localDirectory: URL?, payloadVersion: Int = 1) {
+        self.payloadVersion = payloadVersion
+        let shared = groupDirectory?.appendingPathComponent("PocketLedger.sqlite")
+        let local = localDirectory?.appendingPathComponent("PocketLedger.sqlite")
+        // Only reopen a legacy local store after confirming the shared store is absent.
+        let selected: URL?
+        do {
+            if let shared, try !Self.databaseExists(at: shared),
+               let local, try Self.databaseExists(at: local) {
+                selected = local
+            } else {
+                selected = shared
+            }
+        } catch {
+            selected = nil
+        }
+
+        guard let selected, let container = Self.makeModelContainer(at: selected) else {
+            modelContainer = nil
+            databaseURL = nil
+            storageLocation = .unavailable
+            attachmentDirectory = nil
+            recoverySnapshotURL = nil
+            return
+        }
+
+        let directory = selected.deletingLastPathComponent()
+        modelContainer = container
+        databaseURL = selected
+        storageLocation = selected == shared ? .appGroup : .local
+        attachmentDirectory = Self.makeAttachmentDirectory(
+            at: directory.appendingPathComponent(
+                selected == shared ? "PocketLedgerAttachments" : "Attachments", isDirectory: true
+            )
+        )
+        recoverySnapshotURL = directory.appendingPathComponent("PocketLedger-last-good.json")
+    }
+
+    private static func databaseExists(at url: URL) throws -> Bool {
+        do {
+            _ = try FileManager.default.attributesOfItem(atPath: url.path)
+            return true
+        } catch CocoaError.fileReadNoSuchFile {
+            return false
+        }
     }
 
     var isPersistent: Bool {
@@ -169,13 +165,13 @@ final class FinanceStorage {
 
     @discardableResult
     func writeRecoverySnapshot(_ value: FinanceData) -> Bool {
-        guard let recoverySnapshotURL else { return false }
+        guard loadStatus != .unavailable, let recoverySnapshotURL else { return false }
 
         var attachments: [RecoveryAttachment] = []
         for attachment in value.attachments {
-            if let data = attachmentData(relativePath: attachment.relativePath) {
-                attachments.append(RecoveryAttachment(id: attachment.id, data: data))
-            }
+            if attachment.relativePath == "missing-\(attachment.id.uuidString)" { continue }
+            guard let data = attachmentData(relativePath: attachment.relativePath) else { return false }
+            attachments.append(RecoveryAttachment(id: attachment.id, data: data))
         }
 
         let snapshot = RecoverySnapshot(data: value, attachments: attachments)
@@ -215,8 +211,13 @@ final class FinanceStorage {
               let snapshot = try? JSONDecoder().decode(RecoverySnapshot.self, from: encoded) else {
             return nil
         }
-        let attachmentData = snapshot.attachments.reduce(into: [UUID: Data]()) { result, attachment in
-            result[attachment.id] = attachment.data
+        var attachmentData: [UUID: Data] = [:]
+        for file in snapshot.attachments {
+            guard attachmentData.updateValue(file.data, forKey: file.id) == nil else { return nil }
+        }
+        for attachment in snapshot.data.attachments {
+            guard attachmentData[attachment.id] != nil ||
+                attachment.relativePath == "missing-\(attachment.id.uuidString)" else { return nil }
         }
         return (snapshot.data, attachmentData)
     }
@@ -224,12 +225,12 @@ final class FinanceStorage {
     func load() -> FinanceData {
         loadedSnapshot = nil
         guard let context = makeContext() else {
-            loadStatus = .empty
+            loadStatus = .unavailable
             return .empty
         }
 
         guard let records = try? context.fetch(FetchDescriptor<FinanceDatabaseRecord>()) else {
-            loadStatus = .corrupted
+            loadStatus = .unavailable
             return .empty
         }
 
@@ -238,6 +239,10 @@ final class FinanceStorage {
             return .empty
         }
 
+        guard records.count == 1, (1...payloadVersion).contains(record.schemaVersion) else {
+            loadStatus = .unavailable
+            return .empty
+        }
         guard let decoded = try? JSONDecoder().decode(FinanceData.self, from: record.payload) else {
             loadStatus = .corrupted
             return .empty
@@ -248,6 +253,24 @@ final class FinanceStorage {
         return decoded
     }
 
+    private func writePayload(_ payload: Data, to record: FinanceDatabaseRecord) throws {
+        guard (1...payloadVersion).contains(record.schemaVersion) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        if record.schemaVersion < payloadVersion {
+            do {
+                guard let databaseURL else { throw CocoaError(.fileNoSuchFile) }
+                let checkpoint = LedgerMigrationCheckpoint(databaseURL: databaseURL, sourceVersion: record.schemaVersion)
+                try checkpoint.prepare(payload: record.payload, readReceipt: attachmentData(relativePath:))
+            } catch {
+                checkpointFailed = true
+                throw error
+            }
+            record.schemaVersion = payloadVersion
+        }
+        record.payload = payload
+    }
+
     @discardableResult
     func save(
         _ value: FinanceData,
@@ -255,7 +278,9 @@ final class FinanceStorage {
         allowingCorruptedReplacement: Bool = false
     ) -> Bool {
         saveConflict = false
-        guard allowingCorruptedReplacement || !isCorrupted,
+        checkpointFailed = false
+        guard loadStatus != .unavailable,
+              allowingCorruptedReplacement || !isCorrupted,
               let modelContainer,
               let encoded = try? JSONEncoder().encode(value) else {
             return false
@@ -265,6 +290,7 @@ final class FinanceStorage {
 
         do {
             let records = try context.fetch(FetchDescriptor<FinanceDatabaseRecord>())
+            guard records.count <= 1 else { return false }
             if let record = records.first {
                 if let expected {
                     let matchesLoadedSnapshot = loadedSnapshot.map {
@@ -282,13 +308,13 @@ final class FinanceStorage {
                         }
                     }
                 }
-                record.payload = encoded
+                try writePayload(encoded, to: record)
             } else {
                 if let expected, expected != .empty {
                     saveConflict = true
                     return false
                 }
-                context.insert(FinanceDatabaseRecord(payload: encoded))
+                context.insert(FinanceDatabaseRecord(payload: encoded, schemaVersion: payloadVersion))
             }
 
             try context.save()
@@ -306,13 +332,15 @@ final class FinanceStorage {
     @discardableResult
     func appendTransaction(_ transaction: LedgerTransaction) -> Bool {
         saveConflict = false
-        guard let modelContainer, !isCorrupted else {
+        checkpointFailed = false
+        guard let modelContainer, loadStatus != .unavailable, !isCorrupted else {
             return false
         }
 
         let context = ModelContext(modelContainer)
         do {
             let records = try context.fetch(FetchDescriptor<FinanceDatabaseRecord>())
+            guard records.count <= 1 else { return false }
             let value: FinanceData
             if let record = records.first {
                 guard let decoded = try? JSONDecoder().decode(FinanceData.self, from: record.payload) else {
@@ -336,9 +364,9 @@ final class FinanceStorage {
             updated.transactions.append(transaction)
             let encoded = try JSONEncoder().encode(updated)
             if let record = records.first {
-                record.payload = encoded
+                try writePayload(encoded, to: record)
             } else {
-                context.insert(FinanceDatabaseRecord(payload: encoded))
+                context.insert(FinanceDatabaseRecord(payload: encoded, schemaVersion: payloadVersion))
             }
             try context.save()
             if let databaseURL {

@@ -1,10 +1,10 @@
-name: Build unsigned iOS IPAs
+name: Build unsigned iOS IPAs and Android APK
 
 on:
   workflow_dispatch:
     inputs:
       run_simulator_tests:
-        description: Run Swift, shared Kotlin and iPhone simulator integration tests in parallel
+        description: Run iPhone simulator integration tests in parallel with logic tests
         required: false
         default: false
         type: boolean
@@ -22,7 +22,6 @@ permissions:
 
 jobs:
   test-logic:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_simulator_tests }}
     uses: ./.github/workflows/logic-tests.yml
 
   build-and-package:
@@ -30,8 +29,10 @@ jobs:
     needs: [test-logic, test-ios]
     if: >-
       !cancelled() &&
-      (!inputs.run_simulator_tests ||
-       (needs.test-logic.result == 'success' && needs.test-ios.result == 'success'))
+      needs.test-logic.result == 'success' &&
+      (needs.test-ios.result == 'success' ||
+       (needs.test-ios.result == 'skipped' &&
+        !(github.event_name == 'workflow_dispatch' && inputs.run_simulator_tests)))
     runs-on: xcode-27
 
     steps:
@@ -218,6 +219,20 @@ jobs:
             PocketLedger-*-build-*.ipa
           if-no-files-found: error
           retention-days: 7
+
+  build-android:
+    name: Build Android debug APK
+    needs: [test-logic, test-ios]
+    if: >-
+      !cancelled() &&
+      needs.test-logic.result == 'success' &&
+      (needs.test-ios.result == 'success' ||
+       (needs.test-ios.result == 'skipped' &&
+        !(github.event_name == 'workflow_dispatch' && inputs.run_simulator_tests)))
+    uses: ./.github/workflows/android-build.yml
+    with:
+      shared_tests_passed: true
+
   test-ios:
     name: iPhone integration tests
     runs-on: xcode-27

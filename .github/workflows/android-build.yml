@@ -2,6 +2,13 @@ name: Shared tests and Android debug APK
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      shared_tests_passed:
+        description: The calling workflow already ran the shared Kotlin JVM tests
+        required: false
+        default: false
+        type: boolean
   push:
     branches: [main]
     paths:
@@ -19,6 +26,7 @@ permissions:
 jobs:
   android:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v5
@@ -26,8 +34,11 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - name: Test shared calculations and build Android
-        run: sh ./gradlew :shared:jvmTest :androidApp:assembleDebug
+      - name: Test shared calculations
+        if: ${{ !inputs.shared_tests_passed }}
+        run: sh ./gradlew :shared:jvmTest
+      - name: Build Android debug APK
+        run: sh ./gradlew :androidApp:assembleDebug
       - uses: actions/upload-artifact@v7
         with:
           name: PocketLedger-Android-debug-${{ github.run_number }}

@@ -19,9 +19,9 @@ const val MAX_RECEIPT_BYTES = 1_572_864
 internal const val MAX_BACKUP_BYTES = 12 * 1024 * 1024
 
 fun LedgerSnapshot.isEmptyForImport() = accounts.isEmpty() && categories.isEmpty() && entries.isEmpty() &&
-    budgets.isEmpty() && budgetLimits.isEmpty() && budgetHistory.isEmpty() && loans.isEmpty() && loanContacts.isEmpty() &&
-    schedules.isEmpty() && templates.isEmpty() && savingsGoals.isEmpty() && exchangeRates.isEmpty() &&
-    receipts.isEmpty() && archive == null
+    budgets.isEmpty() && budgetLimits.isEmpty() && budgetHistory.isEmpty() && loans.isEmpty() &&
+    loanPayments.isEmpty() && loanContacts.isEmpty() && schedules.isEmpty() && templates.isEmpty() &&
+    savingsGoals.isEmpty() && exchangeRates.isEmpty() && receipts.isEmpty() && archive == null
 
 /** The caller holds the Room transaction for all rows, including receipt contents. */
 suspend fun LedgerDao.insertBackup(snapshot: LedgerSnapshot) {
@@ -32,6 +32,7 @@ suspend fun LedgerDao.insertBackup(snapshot: LedgerSnapshot) {
     snapshot.budgetLimits.forEach { insert(it) }
     snapshot.budgetHistory.forEach { insert(it) }
     snapshot.loans.forEach { insert(it) }
+    snapshot.loanPayments.forEach { insert(it) }
     snapshot.loanContacts.forEach { insert(it) }
     snapshot.exchangeRates.forEach { upsert(it) }
     snapshot.savingsGoals.forEach { insert(it) }
@@ -39,6 +40,24 @@ suspend fun LedgerDao.insertBackup(snapshot: LedgerSnapshot) {
     snapshot.templates.forEach { insert(it) }
     snapshot.receipts.forEach { insert(it) }
     snapshot.archive?.let { insert(it) }
+}
+
+suspend fun LedgerDao.clearAllData() {
+    clearReceipts()
+    clearLoanPayments()
+    clearEntries()
+    clearBudgets()
+    clearBudgetLimits()
+    clearBudgetHistory()
+    clearLoans()
+    clearLoanContacts()
+    clearExchangeRates()
+    clearSavingsGoals()
+    clearSchedules()
+    clearTemplates()
+    clearCategories()
+    clearAccounts()
+    clearArchive()
 }
 
 internal fun JSONObject.rows(key: String): List<JSONObject> {
@@ -77,12 +96,14 @@ fun parseV1BackupJson(json: String): LedgerSnapshot? = try {
     val root = JSONObject(json)
     val wrapped = root.has("format")
     val data = if (wrapped) root.getJSONObject("data") else root
+    val placeholderAccountIds = mutableSetOf<String>()
     val accounts = data.rows("accounts").indexed().mapNotNull { (id, a) ->
         val currency = a.required("currency")
         require(currency in setOf("USD", "EUR", "LBP"))
         if (a.optBoolean("androidLegacyPlaceholder")) {
             require(a.getBoolean("isArchived") && !a.getBoolean("includeInTotals") &&
                 a.required("type") == "loan" && a.money("openingBalance", currency) == 0L)
+            placeholderAccountIds.add(id)
             return@mapNotNull null
         }
         LedgerAccount(id, a.required("name"), currency,
@@ -208,6 +229,7 @@ fun parseV1BackupJson(json: String): LedgerSnapshot? = try {
     }
     require(history.distinctBy { it.budgetId to it.month }.size == history.size)
     val paymentIds = mutableSetOf<String>()
+    val loanPayments = mutableListOf<LedgerLoanPaymentEntity>()
     val loans = data.rows("loans").indexed().map { (id, loan) ->
         val currency = loan.required("currency")
         if (loan.has("principalMinor")) {
@@ -218,16 +240,46 @@ fun parseV1BackupJson(json: String): LedgerSnapshot? = try {
             require(historicPaid >= 0L)
             val principal = Math.addExact(loan.money("startingAmount", currency), historicPaid)
             val paid = loan.rows("payments").indexed().values.fold(historicPaid) { sum, payment ->
-                require(paymentIds.add(payment.id()))
-                payment.optional("transactionID")?.let { transactionId ->
+                val payId = payment.id()
+                require(paymentIds.add(payId))
+                val txId = payment.optional("transactionID")
+                txId?.let { transactionId ->
                     val transaction = transactions.getValue(transactionId)
-                    require(transaction.required("loanID") == id && transaction.required("loanPaymentID") == payment.id())
+                    require(transaction.required("loanID") == id && transaction.required("loanPaymentID") == payId)
                 }
-                Math.addExact(sum, payment.money("amount", currency).also { require(it > 0) })
+                val payMinor = payment.money("amount", currency).also { require(it > 0) }
+                val payDate = if (!payment.isNull("date")) Instant.parse(payment.required("date")).toEpochMilli() else 0L
+                loanPayments.add(LedgerLoanPaymentEntity(payId, id, payDate, payMinor, txId, payment.optional("settlementID")))
+                Math.addExact(sum, payMinor)
             }
             require(loan.required("direction") in setOf("lent", "borrowed"))
-            LedgerLoanEntity(id, loan.required("counterparty"), currency, loan.required("direction") == "lent",
-                principal, if (loan.isNull("resolvedAt")) paid else principal)
+            val fundingTxId = loan.optional("fundingTransactionID")
+            val fundingTx = fundingTxId?.let { transactions[it] }
+            val rawLegacyId = loan.optional("legacyAccountID")
+            val realLegacyId = rawLegacyId?.takeUnless { it in placeholderAccountIds }
+            val fundingMode = when {
+                fundingTx?.optional("loanFundingMethod") != null -> fundingTx.required("loanFundingMethod")
+                realLegacyId != null -> "legacy"
+                else -> "cashMovement"
+            }
+            LedgerLoanEntity(
+                id = id,
+                personName = loan.required("counterparty"),
+                currency = currency,
+                isLent = loan.required("direction") == "lent",
+                principalMinor = principal,
+                settledMinor = if (loan.isNull("resolvedAt")) paid else principal,
+                contactId = loan.optional("counterpartyContactID"),
+                hiddenFromPeople = loan.optBoolean("hiddenFromPeople"),
+                note = loan.optional("description"),
+                startedAt = if (!loan.isNull("startedAt")) Instant.parse(loan.required("startedAt")).toEpochMilli() else 0L,
+                dueDate = if (!loan.isNull("dueDate")) Instant.parse(loan.required("dueDate")).toEpochMilli() else null,
+                fundingMode = fundingMode,
+                fundingAccountId = loan.optional("settlementAccountID"),
+                fundingTransactionId = fundingTxId,
+                legacyAccountId = realLegacyId,
+                resolvedAt = if (!loan.isNull("resolvedAt")) Instant.parse(loan.required("resolvedAt")).toEpochMilli() else null,
+            )
         }
     }
     require(loans.all { it.principalMinor > 0 && it.settledMinor in 0..it.principalMinor })
@@ -243,8 +295,9 @@ fun parseV1BackupJson(json: String): LedgerSnapshot? = try {
     require(rates.distinctBy { it.id }.size == rates.size)
     val goals = data.rows("savingsGoals").indexed().map { (id, goal) ->
         val currency = goal.getJSONObject("targetAmount").required("currency")
+        val targetDate = if (!goal.isNull("targetDate")) Instant.parse(goal.required("targetDate")).toEpochMilli() else null
         LedgerSavingsGoalEntity(id, goal.required("name"), currency, goal.money("targetAmount", currency),
-            goal.money("currentAmount", currency))
+            goal.money("currentAmount", currency), targetDate)
     }
     val goalIds = goals.map { it.id }.toSet()
     require(goals.all { it.targetMinor > 0 && it.savedMinor >= 0 })
@@ -254,15 +307,16 @@ fun parseV1BackupJson(json: String): LedgerSnapshot? = try {
         val entry = movements(t).single()
         require(!entry.isTransfer)
         require(t.required("frequency") in setOf("once", "daily", "weekly", "monthly", "yearly"))
-        require(t.optInt("recurrenceDay", 1) in 1..31)
+        val recDay = t.optInt("recurrenceDay", 1).also { require(it in 1..31) }
         val next = t.date("nextRunDate")
         LedgerScheduleEntity(id, entry.accountId, entry.amountMinor, entry.isExpense, entry.note,
-            t.required("frequency").uppercase(), next.year, next.monthValue, next.dayOfMonth, t.getBoolean("isEnabled"))
+            t.required("frequency").uppercase(), next.year, next.monthValue, next.dayOfMonth, t.getBoolean("isEnabled"),
+            entry.categoryId, recDay, t.optional("monthlyRule"))
     }
     val templates = data.rows("templates").indexed().map { (id, t) ->
         val entry = movements(t).single()
         require(!entry.isTransfer)
-        LedgerTemplateEntity(id, t.required("name"), entry.accountId, entry.amountMinor, entry.isExpense, entry.note)
+        LedgerTemplateEntity(id, t.required("name"), entry.accountId, entry.amountMinor, entry.isExpense, entry.note, entry.categoryId)
     }
     // Retain iOS-only history, metadata and movement details when re-exporting.
     val archive = if (wrapped) {
@@ -272,8 +326,9 @@ fun parseV1BackupJson(json: String): LedgerSnapshot? = try {
     } else null
     LedgerSnapshot(
         accounts = accounts, entries = entries, categories = categories, budgets = budgets, loans = loans,
-        exchangeRates = rates, savingsGoals = goals, schedules = schedules, templates = templates,
-        loanContacts = contacts, budgetLimits = limits, budgetHistory = history, receipts = receipts, archive = archive,
+        loanPayments = loanPayments, exchangeRates = rates, savingsGoals = goals, schedules = schedules,
+        templates = templates, loanContacts = contacts, budgetLimits = limits, budgetHistory = history,
+        receipts = receipts, archive = archive,
     ).also { require(it.balances != null) }
 } catch (_: Exception) {
     null

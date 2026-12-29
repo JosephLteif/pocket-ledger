@@ -88,10 +88,11 @@ data class Editor(
     val mode: EditorMode = EditorMode.ACCOUNT,
     val account: LedgerAccount? = null,
     val entry: LedgerEntry? = null,
+    val loan: LedgerLoanEntity? = null,
 )
 
 internal fun openLedgerDatabase(context: Context) = Room.databaseBuilder(context, LedgerDatabase::class.java, "ledger.db")
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
         .build()
 
 class LedgerModel(application: Application) : AndroidViewModel(application) {
@@ -180,6 +181,7 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
                     categories = dao.categories(),
                     budgets = dao.budgets(),
                     loans = dao.loans(),
+                    loanPayments = dao.loanPayments(),
                     exchangeRates = dao.exchangeRates(),
                     savingsGoals = dao.savingsGoals(),
                     schedules = dao.schedules(),
@@ -263,25 +265,74 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         val current = snapshot ?: return
         val trimmed = name.trim()
         if (busy || trimmed.isEmpty()) return
-        if (current.loanContacts.any { it.name.equals(trimmed, ignoreCase = true) }) return
+        val existingPeople = buildLoanPeople(current.loanContacts, current.loans)
+        if (existingPeople.any { it.name.equals(trimmed, ignoreCase = true) }) return
         val contact = LedgerLoanContactEntity(UUID.randomUUID().toString(), trimmed)
-        viewModelScope.launch {
-            try {
-                database.ledger().insert(contact)
-                snapshot = snapshot?.copy(loanContacts = (snapshot?.loanContacts.orEmpty()) + contact)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                error = "Could not save person."
-            }
+        commit(current.copy(loanContacts = current.loanContacts + contact)) {
+            database.ledger().insert(contact)
         }
     }
 
-    fun deleteLoanContact(item: LoanContactUiItem) {
+    fun renameLoanPerson(person: LoanPersonEntry, newName: String) {
         val current = snapshot ?: return
-        val existing = current.loanContacts.firstOrNull { it.id == item.id } ?: return
-        commit(current.copy(loanContacts = current.loanContacts.filterNot { it.id == existing.id })) {
-            database.ledger().delete(existing)
+        val trimmed = newName.trim()
+        if (busy || trimmed.isEmpty()) return
+        val existingContact = person.contactId?.let { id -> current.loanContacts.firstOrNull { it.id == id } }
+        val contact = existingContact?.copy(name = trimmed) ?: LedgerLoanContactEntity(UUID.randomUUID().toString(), trimmed)
+        val updatedContacts = if (existingContact != null) {
+            current.loanContacts.map { if (it.id == contact.id) contact else it }
+        } else {
+            current.loanContacts + contact
+        }
+        val updatedLoans = current.loans.map { loan ->
+            val matches = (person.contactId != null && loan.contactId == person.contactId) ||
+                (loan.contactId == null && loan.personName.equals(person.name, ignoreCase = true))
+            if (matches) loan.copy(personName = trimmed, contactId = contact.id, hiddenFromPeople = false) else loan
+        }
+        commit(current.copy(loanContacts = updatedContacts, loans = updatedLoans)) {
+            if (existingContact != null) database.ledger().update(contact) else database.ledger().insert(contact)
+            updatedLoans.forEach { database.ledger().update(it) }
+        }
+    }
+
+    fun mergeLoanPerson(source: LoanPersonEntry, target: LoanPersonEntry) {
+        val current = snapshot ?: return
+        if (busy || source.key == target.key) return
+        val targetContact = target.contactId?.let { id -> current.loanContacts.firstOrNull { it.id == id } }
+            ?: LedgerLoanContactEntity(UUID.randomUUID().toString(), target.name)
+        val sourceContact = source.contactId?.let { id -> current.loanContacts.firstOrNull { it.id == id } }
+        val nextContacts = current.loanContacts
+            .filterNot { sourceContact != null && it.id == sourceContact.id }
+            .let { list -> if (list.any { it.id == targetContact.id }) list else list + targetContact }
+        val updatedLoans = current.loans.map { loan ->
+            val fromSource = (source.contactId != null && loan.contactId == source.contactId) ||
+                (loan.contactId == null && loan.personName.equals(source.name, ignoreCase = true))
+            val fromTarget = (target.contactId != null && loan.contactId == target.contactId) ||
+                (loan.contactId == null && loan.personName.equals(target.name, ignoreCase = true))
+            if (fromSource || fromTarget) {
+                loan.copy(personName = targetContact.name, contactId = targetContact.id, hiddenFromPeople = false)
+            } else loan
+        }
+        commit(current.copy(loanContacts = nextContacts, loans = updatedLoans)) {
+            if (current.loanContacts.none { it.id == targetContact.id }) database.ledger().insert(targetContact)
+            if (sourceContact != null) database.ledger().delete(sourceContact)
+            updatedLoans.forEach { database.ledger().update(it) }
+        }
+    }
+
+    fun deleteLoanPerson(person: LoanPersonEntry) {
+        val current = snapshot ?: return
+        if (busy) return
+        val existingContact = person.contactId?.let { id -> current.loanContacts.firstOrNull { it.id == id } }
+        val updatedContacts = if (existingContact != null) current.loanContacts.filterNot { it.id == existingContact.id } else current.loanContacts
+        val updatedLoans = current.loans.map { loan ->
+            val matches = (person.contactId != null && loan.contactId == person.contactId) ||
+                (loan.contactId == null && loan.personName.equals(person.name, ignoreCase = true))
+            if (matches) loan.copy(contactId = null, hiddenFromPeople = true) else loan
+        }
+        commit(current.copy(loanContacts = updatedContacts, loans = updatedLoans)) {
+            if (existingContact != null) database.ledger().delete(existingContact)
+            updatedLoans.forEach { database.ledger().update(it) }
         }
     }
 
@@ -292,6 +343,7 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         amountMinor: Long,
         note: String,
         categoryId: String?,
+        createdAt: Long = System.currentTimeMillis(),
     ) {
         val current = snapshot ?: return
         if (busy) return
@@ -314,11 +366,13 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
                 amountMinor,
                 isExpense,
                 note,
-                System.currentTimeMillis(),
+                createdAt,
                 isTransfer = false,
                 categoryId = categoryId,
             )
-            commit(current.copy(entries = listOf(entry) + current.entries)) { database.ledger().insert(entry) }
+            commit(current.copy(entries = (listOf(entry) + current.entries).sortedByDescending { it.createdAt })) {
+                database.ledger().insert(entry)
+            }
         } else {
             val updated = existing.copy(
                 accountId = account.id,
@@ -326,8 +380,9 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
                 isExpense = isExpense,
                 note = note,
                 categoryId = categoryId,
+                createdAt = createdAt,
             )
-            val entries = current.entries.map { if (it.id == existing.id) updated else it }
+            val entries = current.entries.map { if (it.id == existing.id) updated else it }.sortedByDescending { it.createdAt }
             commit(current.copy(entries = entries)) { database.ledger().update(updated) }
         }
     }
@@ -408,7 +463,14 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveTransfer(from: LedgerAccount, to: LedgerAccount, fromMinor: Long, toMinor: Long, note: String) {
+    fun saveTransfer(
+        from: LedgerAccount,
+        to: LedgerAccount,
+        fromMinor: Long,
+        toMinor: Long,
+        note: String,
+        createdAt: Long = System.currentTimeMillis(),
+    ) {
         val current = snapshot ?: return
         if (busy) return
         if (from.id == to.id || fromMinor <= 0L || toMinor <= 0L) {
@@ -426,15 +488,14 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
                 return
             }
         }
-        val now = System.currentTimeMillis()
         val transactionId = UUID.randomUUID().toString()
         val labelOut = note.ifBlank { "Transfer to ${to.name}" }
         val labelIn = note.ifBlank { "Transfer from ${from.name}" }
         val entries = listOf(
-            LedgerEntry(UUID.randomUUID().toString(), from.id, fromMinor, true, labelOut, now, isTransfer = true, transactionId = transactionId),
-            LedgerEntry(UUID.randomUUID().toString(), to.id, toMinor, false, labelIn, now, isTransfer = true, transactionId = transactionId),
+            LedgerEntry(UUID.randomUUID().toString(), from.id, fromMinor, true, labelOut, createdAt, isTransfer = true, transactionId = transactionId),
+            LedgerEntry(UUID.randomUUID().toString(), to.id, toMinor, false, labelIn, createdAt, isTransfer = true, transactionId = transactionId),
         )
-        commit(current.copy(entries = entries.asReversed() + current.entries)) {
+        commit(current.copy(entries = (entries.asReversed() + current.entries).sortedByDescending { it.createdAt })) {
             database.ledger().insertAll(entries)
         }
     }
@@ -479,7 +540,12 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         commit(current.copy(accounts = accounts)) { database.ledger().update(updated) }
     }
 
-    fun adjustAccountBalance(account: LedgerAccount, targetMinor: Long) {
+    fun adjustAccountBalance(
+        account: LedgerAccount,
+        targetMinor: Long,
+        countAsTransaction: Boolean = true,
+        note: String = "Balance adjustment",
+    ) {
         val current = snapshot ?: return
         val currentBalance = current.balances?.get(account.id) ?: account.openingMinor
         val delta = try {
@@ -492,6 +558,19 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (busy || delta == 0L) return
+        if (!countAsTransaction) {
+            val newOpening = try {
+                Math.addExact(account.openingMinor, delta)
+            } catch (_: ArithmeticException) {
+                error = "This adjustment exceeds the supported range."
+                return
+            }
+            val updated = account.copy(openingMinor = newOpening)
+            commit(current.copy(accounts = current.accounts.map { if (it.id == updated.id) updated else it })) {
+                database.ledger().update(updated)
+            }
+            return
+        }
         val existing = current.categories.find { it.id.equals(LedgerCategories.BALANCE_ADJUSTMENT_ID, ignoreCase = true) }
         val adjustment = existing ?: LedgerCategoryEntity(
             LedgerCategories.BALANCE_ADJUSTMENT_ID, "Modified Bal.", includeInTotals = false,
@@ -501,7 +580,7 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
             accountId = account.id,
             amountMinor = abs(delta),
             isExpense = delta < 0L,
-            note = "Balance adjustment",
+            note = note.ifBlank { "Balance adjustment" },
             createdAt = System.currentTimeMillis(),
             isTransfer = false,
             categoryId = adjustment.id,
@@ -565,50 +644,268 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addLoan(personName: String, currency: String, isLent: Boolean, principalMinor: Long, accountId: String?) {
+    fun saveLoan(request: LoanSaveRequest) {
         val current = snapshot ?: return
-        if (busy || personName.isBlank() || principalMinor <= 0L) return
-        val item = LedgerLoanEntity(UUID.randomUUID().toString(), personName.trim(), currency, isLent, principalMinor, 0L)
-        val funding = accountId?.let { id ->
-            val account = current.accounts.find { it.id == id && it.canSettle(currency) } ?: return
-            LedgerEntry(
-                UUID.randomUUID().toString(), account.id, principalMinor, isLent,
-                "Loan funding - ${item.personName}", System.currentTimeMillis(), isTransfer = true, loanId = item.id,
+        if (busy || request.personName.isBlank() || request.principalMinor <= 0L) return
+        if (request.existingId != null) {
+            val existing = current.loans.firstOrNull { it.id == request.existingId } ?: return
+            val updated = existing.copy(
+                personName = request.personName.trim(),
+                contactId = request.contactId,
+                hiddenFromPeople = false,
+                dueDate = request.dueDate,
+                note = request.note,
             )
+            commit(current.copy(loans = current.loans.map { if (it.id == updated.id) updated else it })) {
+                database.ledger().update(updated)
+            }
+            return
         }
-        commit(current.copy(loans = current.loans + item, entries = listOfNotNull(funding) + current.entries)) {
+        val loanId = UUID.randomUUID().toString()
+        val txId = UUID.randomUUID().toString()
+        val fundingEntry = if (request.fundingMode == "cashMovement" && request.fundingAccountId != null) {
+            val account = current.accounts.firstOrNull { it.id == request.fundingAccountId && it.isCashOrBank() } ?: return
+            val converted = convertWithSavedRates(request.principalMinor, request.currency, account.currency, current.exchangeRates)
+                ?: run {
+                    error = "Add an exchange rate for ${request.currency}/${account.currency} first."
+                    return
+                }
+            LedgerEntry(
+                id = UUID.randomUUID().toString(),
+                accountId = account.id,
+                amountMinor = converted.first,
+                isExpense = request.isLent,
+                note = request.note?.takeIf { it.isNotBlank() } ?: "Loan funding · ${request.personName.trim()}",
+                createdAt = request.startedAt,
+                isTransfer = true,
+                transactionId = txId,
+                loanId = loanId,
+            )
+        } else null
+        val item = LedgerLoanEntity(
+            id = loanId,
+            personName = request.personName.trim(),
+            currency = request.currency,
+            isLent = request.isLent,
+            principalMinor = request.principalMinor,
+            settledMinor = 0L,
+            contactId = request.contactId,
+            hiddenFromPeople = false,
+            note = request.note,
+            startedAt = request.startedAt,
+            dueDate = request.dueDate,
+            fundingMode = request.fundingMode,
+            fundingAccountId = fundingEntry?.accountId,
+            fundingTransactionId = if (fundingEntry != null || request.fundingMode == "expensePaidForBorrower") txId else null,
+        )
+        commit(current.copy(loans = current.loans + item, entries = listOfNotNull(fundingEntry) + current.entries)) {
             database.ledger().insert(item)
-            if (funding != null) database.ledger().insert(funding)
+            if (fundingEntry != null) database.ledger().insert(fundingEntry)
         }
     }
 
-    fun recordLoanPayment(item: LoanUiItem, amountMinor: Long, accountId: String) {
+    fun recordLoanPayment(
+        loan: LedgerLoanEntity,
+        loanAmountMinor: Long,
+        accountAmountMinor: Long,
+        accountId: String,
+        dateMillis: Long,
+    ) {
         val current = snapshot ?: return
         if (busy) return
-        val existing = current.loans.firstOrNull { it.id == item.id } ?: return
-        val account = current.accounts.find { it.id == accountId && it.canSettle(existing.currency) } ?: return
-        val total = LedgerLoans.settledAfterPayment(existing.principalMinor, existing.settledMinor, amountMinor)
-        if (total == null) {
+        val existing = current.loans.firstOrNull { it.id == loan.id } ?: return
+        val account = current.accounts.firstOrNull { it.id == accountId && it.isCashOrBank() } ?: return
+        val total = LedgerLoans.settledAfterPayment(existing.principalMinor, existing.settledMinor, loanAmountMinor)
+        if (total == null || accountAmountMinor <= 0L) {
             error = "Enter a positive payment no larger than the outstanding loan."
             return
         }
-        val updated = existing.copy(settledMinor = total)
-        val payment = LedgerEntry(
-            UUID.randomUUID().toString(), account.id, amountMinor, !existing.isLent,
-            "Loan settlement · ${existing.personName}", System.currentTimeMillis(), isTransfer = true, loanId = existing.id,
+        val txId = UUID.randomUUID().toString()
+        val payEntity = LedgerLoanPaymentEntity(
+            id = UUID.randomUUID().toString(),
+            loanId = existing.id,
+            date = dateMillis,
+            amountMinor = loanAmountMinor,
+            transactionId = txId,
         )
-        val loans = current.loans.map { if (it.id == updated.id) updated else it }
-        commit(current.copy(loans = loans, entries = listOf(payment) + current.entries)) {
+        val entry = LedgerEntry(
+            id = UUID.randomUUID().toString(),
+            accountId = account.id,
+            amountMinor = accountAmountMinor,
+            isExpense = !existing.isLent,
+            note = "Loan settlement · ${existing.personName}",
+            createdAt = dateMillis,
+            isTransfer = true,
+            transactionId = txId,
+            loanId = existing.id,
+        )
+        val updated = existing.copy(settledMinor = total)
+        commit(
+            current.copy(
+                loans = current.loans.map { if (it.id == updated.id) updated else it },
+                loanPayments = listOf(payEntity) + current.loanPayments,
+                entries = listOf(entry) + current.entries,
+            ),
+        ) {
             database.ledger().update(updated)
-            database.ledger().insert(payment)
+            database.ledger().insert(payEntity)
+            database.ledger().insert(entry)
         }
     }
 
-    fun deleteLoan(item: LoanUiItem) {
+    fun removeLoanPayment(loan: LedgerLoanEntity, payment: LedgerLoanPaymentEntity) {
         val current = snapshot ?: return
-        val existing = current.loans.firstOrNull { it.id == item.id } ?: return
-        if (current.entries.any { it.loanId == item.id }) {
-            error = "Loans with linked transactions cannot be deleted."
+        if (busy) return
+        val existing = current.loans.firstOrNull { it.id == loan.id } ?: return
+        val updatedLoan = existing.copy(settledMinor = maxOf(0L, existing.settledMinor - payment.amountMinor))
+        val linkedEntries = current.entries.filter { payment.transactionId != null && (it.transactionId == payment.transactionId || it.id == payment.transactionId) }
+        commit(
+            current.copy(
+                loans = current.loans.map { if (it.id == updatedLoan.id) updatedLoan else it },
+                loanPayments = current.loanPayments.filterNot { it.id == payment.id },
+                entries = current.entries.filterNot { e -> linkedEntries.any { it.id == e.id } },
+            ),
+        ) {
+            database.ledger().update(updatedLoan)
+            database.ledger().delete(payment)
+            linkedEntries.forEach { database.ledger().delete(it) }
+        }
+    }
+
+    fun settlePersonLoans(group: LoanPersonGroup, currency: String, accountId: String, dateMillis: Long) {
+        val current = snapshot ?: return
+        if (busy) return
+        val openLoans = group.loans.filter { it.currency == currency && !it.isClosed() }
+            .sortedBy { it.startedAt }
+        if (openLoans.isEmpty()) return
+        val settlementId = UUID.randomUUID().toString()
+        val lentLoans = openLoans.filter { it.isLent }.toMutableList()
+        val borrowedLoans = openLoans.filter { !it.isLent }.toMutableList()
+        val remaining = openLoans.associate { it.id to it.outstandingMinor() }.toMutableMap()
+        val newPayments = mutableListOf<LedgerLoanPaymentEntity>()
+        val newEntries = mutableListOf<LedgerEntry>()
+
+        // 1. Offset reciprocal loans first (no cash movement).
+        var li = 0
+        var bi = 0
+        while (li < lentLoans.size && bi < borrowedLoans.size) {
+            val lLoan = lentLoans[li]
+            val bLoan = borrowedLoans[bi]
+            val lRem = remaining.getValue(lLoan.id)
+            val bRem = remaining.getValue(bLoan.id)
+            val offset = minOf(lRem, bRem)
+            if (offset > 0L) {
+                newPayments.add(LedgerLoanPaymentEntity(UUID.randomUUID().toString(), lLoan.id, dateMillis, offset, null, settlementId))
+                newPayments.add(LedgerLoanPaymentEntity(UUID.randomUUID().toString(), bLoan.id, dateMillis, offset, null, settlementId))
+                remaining[lLoan.id] = lRem - offset
+                remaining[bLoan.id] = bRem - offset
+            }
+            if (remaining.getValue(lLoan.id) == 0L) li++
+            if (remaining.getValue(bLoan.id) == 0L) bi++
+        }
+
+        // 2. Settle remaining open loans via selected cash/bank account.
+        val leftover = openLoans.filter { remaining.getValue(it.id) > 0L }
+        if (leftover.isNotEmpty()) {
+            val account = current.accounts.firstOrNull { it.id == accountId && it.isCashOrBank() } ?: return
+            for (loan in leftover) {
+                val rem = remaining.getValue(loan.id)
+                val converted = convertWithSavedRates(rem, currency, account.currency, current.exchangeRates)
+                    ?: run {
+                        error = "Add an exchange rate for $currency/${account.currency} first."
+                        return
+                    }
+                val txId = UUID.randomUUID().toString()
+                newPayments.add(LedgerLoanPaymentEntity(UUID.randomUUID().toString(), loan.id, dateMillis, rem, txId, settlementId))
+                newEntries.add(
+                    LedgerEntry(
+                        id = UUID.randomUUID().toString(),
+                        accountId = account.id,
+                        amountMinor = converted.first,
+                        isExpense = !loan.isLent,
+                        note = "Person settlement · ${group.name}",
+                        createdAt = dateMillis,
+                        isTransfer = true,
+                        transactionId = txId,
+                        loanId = loan.id,
+                    ),
+                )
+                remaining[loan.id] = 0L
+            }
+        }
+
+        val addedByLoan = newPayments.groupBy { it.loanId }.mapValues { (_, list) -> list.sumOf { it.amountMinor } }
+        val updatedLoans = current.loans.map { loan ->
+            val added = addedByLoan[loan.id] ?: 0L
+            if (added > 0L) loan.copy(settledMinor = minOf(loan.principalMinor, loan.settledMinor + added)) else loan
+        }
+        commit(
+            current.copy(
+                loans = updatedLoans,
+                loanPayments = newPayments + current.loanPayments,
+                entries = newEntries + current.entries,
+            ),
+        ) {
+            updatedLoans.filter { it.id in addedByLoan }.forEach { database.ledger().update(it) }
+            newPayments.forEach { database.ledger().insert(it) }
+            if (newEntries.isNotEmpty()) database.ledger().insertAll(newEntries)
+        }
+    }
+
+    fun undoLoanSettlement(settlementId: String) {
+        val current = snapshot ?: return
+        if (busy) return
+        val toRemove = current.loanPayments.filter { it.settlementId == settlementId }
+        if (toRemove.isEmpty()) return
+        val txIds = toRemove.mapNotNull { it.transactionId }.toSet()
+        val removedByLoan = toRemove.groupBy { it.loanId }.mapValues { (_, list) -> list.sumOf { it.amountMinor } }
+        val updatedLoans = current.loans.map { loan ->
+            val dec = removedByLoan[loan.id] ?: 0L
+            if (dec > 0L) loan.copy(settledMinor = maxOf(0L, loan.settledMinor - dec)) else loan
+        }
+        val entriesToRemove = current.entries.filter { (it.transactionId != null && it.transactionId in txIds) || it.id in txIds }
+        commit(
+            current.copy(
+                loans = updatedLoans,
+                loanPayments = current.loanPayments.filterNot { it.settlementId == settlementId },
+                entries = current.entries.filterNot { e -> entriesToRemove.any { it.id == e.id } },
+            ),
+        ) {
+            updatedLoans.filter { it.id in removedByLoan }.forEach { database.ledger().update(it) }
+            database.ledger().deleteLoanPaymentsBySettlement(settlementId)
+            entriesToRemove.forEach { database.ledger().delete(it) }
+        }
+    }
+
+    fun resolveLoanWithoutPayment(loan: LedgerLoanEntity) {
+        val current = snapshot ?: return
+        if (busy) return
+        val existing = current.loans.firstOrNull { it.id == loan.id } ?: return
+        val updated = existing.copy(settledMinor = existing.principalMinor, resolvedAt = System.currentTimeMillis())
+        commit(current.copy(loans = current.loans.map { if (it.id == updated.id) updated else it })) {
+            database.ledger().update(updated)
+        }
+    }
+
+    fun resolvePersonLoansWithoutPayment(group: LoanPersonGroup, currency: String) {
+        val current = snapshot ?: return
+        if (busy) return
+        val now = System.currentTimeMillis()
+        val targetIds = group.loans.filter { it.currency == currency && !it.isClosed() }.map { it.id }.toSet()
+        if (targetIds.isEmpty()) return
+        val updatedLoans = current.loans.map { loan ->
+            if (loan.id in targetIds) loan.copy(settledMinor = loan.principalMinor, resolvedAt = now) else loan
+        }
+        commit(current.copy(loans = updatedLoans)) {
+            updatedLoans.filter { it.id in targetIds }.forEach { database.ledger().update(it) }
+        }
+    }
+
+    fun deleteLoan(loan: LedgerLoanEntity) {
+        val current = snapshot ?: return
+        val existing = current.loans.firstOrNull { it.id == loan.id } ?: return
+        if (current.entries.any { it.loanId == loan.id } || current.loanPayments.any { it.loanId == loan.id }) {
+            error = "Loans with linked transactions or payments cannot be deleted."
             return
         }
         commit(current.copy(loans = current.loans.filterNot { it.id == existing.id })) {
@@ -703,9 +1000,20 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         val entry = LedgerEntry(
             UUID.randomUUID().toString(), existing.accountId, existing.amountMinor, existing.isExpense,
             existing.note.ifBlank { "Scheduled" }, System.currentTimeMillis(),
+            categoryId = existing.categoryId,
         )
         val freq = RecurrenceFrequency.entries.firstOrNull { it.name == existing.frequency } ?: RecurrenceFrequency.MONTHLY
-        val next = LedgerSchedules.nextDate(CalendarDate(existing.nextYear, existing.nextMonth, existing.nextDay), freq)
+        val rule = if (existing.monthlyRule == "lastDayOfMonth") {
+            com.josephlteif.pocketledger.shared.MonthlyRecurrenceRule.LAST_DAY_OF_MONTH
+        } else {
+            com.josephlteif.pocketledger.shared.MonthlyRecurrenceRule.DAY_OF_MONTH
+        }
+        val next = LedgerSchedules.nextDate(
+            CalendarDate(existing.nextYear, existing.nextMonth, existing.nextDay),
+            freq,
+            existing.monthlyDay ?: existing.nextDay,
+            rule,
+        )
         val updated = if (next == null) existing.copy(isEnabled = false)
             else existing.copy(nextYear = next.year, nextMonth = next.month, nextDay = next.day)
         val nextSnapshot = current.copy(
@@ -822,6 +1130,22 @@ class MainActivity : FragmentActivity() {
                                 confirmButton = { TextButton(onClick = model::clearError) { Text("OK") } },
                             )
                         }
+                        var showManagePeopleFromEditor by androidx.compose.runtime.remember { mutableStateOf(false) }
+                        val loanActions = LoanActions(
+                            onOpenAddLoan = { model.show(Editor(EditorMode.LOAN)) },
+                            onEditLoan = { loan -> model.show(Editor(EditorMode.LOAN, loan = loan)) },
+                            onAddPerson = model::addLoanContact,
+                            onRenamePerson = model::renameLoanPerson,
+                            onMergePerson = model::mergeLoanPerson,
+                            onDeletePerson = model::deleteLoanPerson,
+                            onRecordPayment = model::recordLoanPayment,
+                            onRemovePayment = model::removeLoanPayment,
+                            onSettlePerson = model::settlePersonLoans,
+                            onUndoSettlement = model::undoLoanSettlement,
+                            onResolveLoan = model::resolveLoanWithoutPayment,
+                            onResolvePersonAll = model::resolvePersonLoansWithoutPayment,
+                            onDeleteLoan = model::deleteLoan,
+                        )
                         LedgerScreen(
                             snapshot = ledger,
                             balances = ledger.balances,
@@ -834,8 +1158,7 @@ class MainActivity : FragmentActivity() {
                             onSetAppearance = model::setAppearance,
                             onSetAppLockPin = model::updateAppLockPin,
                             onUpdateHomeWidgets = model::updateHomeWidgets,
-                            onAddLoanContact = model::addLoanContact,
-                            onDeleteLoanContact = model::deleteLoanContact,
+                            loanActions = loanActions,
                             onImportBackupJson = model::importBackupJson,
                             onUndoDelete = model::undoDelete,
                             onDismissUndo = model::dismissUndo,
@@ -848,8 +1171,6 @@ class MainActivity : FragmentActivity() {
                             onDeleteCategory = model::deleteCategory,
                             onAddBudget = model::addBudget,
                             onDeleteBudget = model::deleteBudget,
-                            onRecordLoanPayment = model::recordLoanPayment,
-                            onDeleteLoan = model::deleteLoan,
                             onSaveExchangeRate = model::saveExchangeRate,
                             onDeleteExchangeRate = model::deleteExchangeRate,
                             onAddSavingsGoal = model::addSavingsGoal,
@@ -880,15 +1201,28 @@ class MainActivity : FragmentActivity() {
                                     )
                                 }
                                 EditorMode.LOAN -> {
+                                    val people = buildLoanPeople(ledger.loanContacts, ledger.loans)
                                     LoanEditorSheet(
+                                        existing = form.loan,
                                         accounts = ledger.accounts,
-                                        contacts = ledger.loanContacts.map { LoanContactUiItem(it.id, it.name) },
+                                        loanPeople = people,
+                                        exchangeRates = ledger.exchangeRates,
                                         busy = model.busy,
                                         error = model.error,
                                         dismiss = { model.show(null) },
-                                        onAddContact = model::addLoanContact,
-                                        onSaveLoan = model::addLoan,
+                                        onOpenManagePeople = { showManagePeopleFromEditor = true },
+                                        onSaveLoan = model::saveLoan,
                                     )
+                                    if (showManagePeopleFromEditor) {
+                                        ManageLoanPeopleSheet(
+                                            people = people,
+                                            onDismiss = { showManagePeopleFromEditor = false },
+                                            onAddPerson = model::addLoanContact,
+                                            onRenamePerson = model::renameLoanPerson,
+                                            onMergePerson = model::mergeLoanPerson,
+                                            onDeletePerson = model::deleteLoanPerson,
+                                        )
+                                    }
                                 }
                                 else -> {
                                     TransactionEditorSheet(
@@ -905,7 +1239,7 @@ class MainActivity : FragmentActivity() {
                                         onAddReceipt = model::addReceipt,
                                         onRemoveReceipt = model::removeReceipt,
                                         onSaveTransfer = model::saveTransfer,
-                                        onSaveSchedule = { account, isExpense, amountMinor, note, frequency ->
+                                        onSaveSchedule = { account, isExpense, amountMinor, note, frequency, categoryId ->
                                             val today = LocalDate.now()
                                             val next = LedgerSchedules.nextDate(
                                                 CalendarDate(today.year, today.monthValue, today.dayOfMonth),
@@ -913,7 +1247,7 @@ class MainActivity : FragmentActivity() {
                                             ) ?: return@TransactionEditorSheet
                                             model.saveSchedule(LedgerScheduleEntity(
                                                 UUID.randomUUID().toString(), account.id, amountMinor, isExpense, note,
-                                                frequency, next.year, next.month, next.day,
+                                                frequency, next.year, next.month, next.day, true, categoryId, today.dayOfMonth, "dayOfMonth",
                                             ))
                                         },
                                     )

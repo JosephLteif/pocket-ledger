@@ -123,6 +123,34 @@ data class LedgerLoanEntity(
     val isLent: Boolean,
     val principalMinor: Long,
     val settledMinor: Long,
+    val contactId: String? = null,
+    @ColumnInfo(defaultValue = "0") val hiddenFromPeople: Boolean = false,
+    val note: String? = null,
+    @ColumnInfo(defaultValue = "0") val startedAt: Long = 0L,
+    val dueDate: Long? = null,
+    @ColumnInfo(defaultValue = "cashMovement") val fundingMode: String = "cashMovement",
+    val fundingAccountId: String? = null,
+    val fundingTransactionId: String? = null,
+    val legacyAccountId: String? = null,
+    val resolvedAt: Long? = null,
+)
+
+@Entity(
+    foreignKeys = [ForeignKey(
+        entity = LedgerLoanEntity::class,
+        parentColumns = ["id"],
+        childColumns = ["loanId"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+    indices = [Index("loanId")],
+)
+data class LedgerLoanPaymentEntity(
+    @PrimaryKey val id: String,
+    val loanId: String,
+    val date: Long,
+    val amountMinor: Long,
+    val transactionId: String? = null,
+    val settlementId: String? = null,
 )
 
 @Entity
@@ -140,6 +168,7 @@ data class LedgerSavingsGoalEntity(
     val currency: String,
     val targetMinor: Long,
     val savedMinor: Long,
+    val targetDate: Long? = null,
 )
 
 @Entity
@@ -154,6 +183,9 @@ data class LedgerScheduleEntity(
     val nextMonth: Int,
     val nextDay: Int,
     val isEnabled: Boolean = true,
+    val categoryId: String? = null,
+    val monthlyDay: Int? = null,
+    val monthlyRule: String? = null,
 )
 
 @Entity
@@ -164,6 +196,7 @@ data class LedgerTemplateEntity(
     val amountMinor: Long,
     val isExpense: Boolean,
     val note: String,
+    val categoryId: String? = null,
 )
 
 @Entity
@@ -203,6 +236,9 @@ interface LedgerDao {
 
     @Query("SELECT * FROM LedgerLoanContactEntity ORDER BY rowid")
     suspend fun loanContacts(): List<LedgerLoanContactEntity>
+
+    @Query("SELECT * FROM LedgerLoanPaymentEntity ORDER BY date DESC, rowid DESC")
+    suspend fun loanPayments(): List<LedgerLoanPaymentEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertAccountsIgnore(accounts: List<LedgerAccount>)
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertCategoriesIgnore(categories: List<LedgerCategoryEntity>)
@@ -260,7 +296,30 @@ interface LedgerDao {
     @Delete suspend fun delete(template: LedgerTemplateEntity)
 
     @Insert suspend fun insert(contact: LedgerLoanContactEntity)
+    @Update suspend fun update(contact: LedgerLoanContactEntity)
     @Delete suspend fun delete(contact: LedgerLoanContactEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insert(payment: LedgerLoanPaymentEntity)
+    @Update suspend fun update(payment: LedgerLoanPaymentEntity)
+    @Delete suspend fun delete(payment: LedgerLoanPaymentEntity)
+    @Query("DELETE FROM LedgerLoanPaymentEntity WHERE settlementId = :settlementId")
+    suspend fun deleteLoanPaymentsBySettlement(settlementId: String)
+
+    @Query("DELETE FROM LedgerAccount") suspend fun clearAccounts()
+    @Query("DELETE FROM LedgerCategoryEntity") suspend fun clearCategories()
+    @Query("DELETE FROM LedgerEntry") suspend fun clearEntries()
+    @Query("DELETE FROM LedgerBudgetEntity") suspend fun clearBudgets()
+    @Query("DELETE FROM LedgerBudgetLimitEntity") suspend fun clearBudgetLimits()
+    @Query("DELETE FROM LedgerBudgetMonthEntity") suspend fun clearBudgetHistory()
+    @Query("DELETE FROM LedgerLoanEntity") suspend fun clearLoans()
+    @Query("DELETE FROM LedgerLoanPaymentEntity") suspend fun clearLoanPayments()
+    @Query("DELETE FROM LedgerLoanContactEntity") suspend fun clearLoanContacts()
+    @Query("DELETE FROM LedgerExchangeRateEntity") suspend fun clearExchangeRates()
+    @Query("DELETE FROM LedgerSavingsGoalEntity") suspend fun clearSavingsGoals()
+    @Query("DELETE FROM LedgerScheduleEntity") suspend fun clearSchedules()
+    @Query("DELETE FROM LedgerTemplateEntity") suspend fun clearTemplates()
+    @Query("DELETE FROM LedgerReceiptEntity") suspend fun clearReceipts()
+    @Query("DELETE FROM LedgerArchiveEntity") suspend fun clearArchive()
 }
 
 @Database(
@@ -274,13 +333,14 @@ interface LedgerDao {
         LedgerCategoryEntity::class,
         LedgerBudgetEntity::class,
         LedgerLoanEntity::class,
+        LedgerLoanPaymentEntity::class,
         LedgerExchangeRateEntity::class,
         LedgerSavingsGoalEntity::class,
         LedgerScheduleEntity::class,
         LedgerTemplateEntity::class,
         LedgerLoanContactEntity::class,
     ],
-    version = 6,
+    version = 7,
 )
 abstract class LedgerDatabase : RoomDatabase() {
     abstract fun ledger(): LedgerDao
@@ -422,12 +482,38 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
     }
 }
 
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE LedgerLoanEntity ADD COLUMN contactId TEXT")
+        db.execSQL("ALTER TABLE LedgerLoanEntity ADD COLUMN hiddenFromPeople INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE LedgerLoanEntity ADD COLUMN note TEXT")
+        db.execSQL("ALTER TABLE LedgerLoanEntity ADD COLUMN startedAt INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE LedgerLoanEntity ADD COLUMN dueDate INTEGER")
+        db.execSQL("ALTER TABLE LedgerLoanEntity ADD COLUMN fundingMode TEXT NOT NULL DEFAULT 'cashMovement'")
+        db.execSQL("ALTER TABLE LedgerLoanEntity ADD COLUMN fundingAccountId TEXT")
+        db.execSQL("ALTER TABLE LedgerLoanEntity ADD COLUMN fundingTransactionId TEXT")
+        db.execSQL("ALTER TABLE LedgerLoanEntity ADD COLUMN legacyAccountId TEXT")
+        db.execSQL("ALTER TABLE LedgerLoanEntity ADD COLUMN resolvedAt INTEGER")
+        db.execSQL("""CREATE TABLE LedgerLoanPaymentEntity (
+            id TEXT NOT NULL PRIMARY KEY, loanId TEXT NOT NULL, date INTEGER NOT NULL,
+            amountMinor INTEGER NOT NULL, transactionId TEXT, settlementId TEXT,
+            FOREIGN KEY(loanId) REFERENCES LedgerLoanEntity(id) ON DELETE CASCADE)""")
+        db.execSQL("CREATE INDEX index_LedgerLoanPaymentEntity_loanId ON LedgerLoanPaymentEntity(loanId)")
+        db.execSQL("ALTER TABLE LedgerSavingsGoalEntity ADD COLUMN targetDate INTEGER")
+        db.execSQL("ALTER TABLE LedgerScheduleEntity ADD COLUMN categoryId TEXT")
+        db.execSQL("ALTER TABLE LedgerScheduleEntity ADD COLUMN monthlyDay INTEGER")
+        db.execSQL("ALTER TABLE LedgerScheduleEntity ADD COLUMN monthlyRule TEXT")
+        db.execSQL("ALTER TABLE LedgerTemplateEntity ADD COLUMN categoryId TEXT")
+    }
+}
+
 data class LedgerSnapshot(
     val accounts: List<LedgerAccount>,
     val entries: List<LedgerEntry>,
     val categories: List<LedgerCategoryEntity> = emptyList(),
     val budgets: List<LedgerBudgetEntity> = emptyList(),
     val loans: List<LedgerLoanEntity> = emptyList(),
+    val loanPayments: List<LedgerLoanPaymentEntity> = emptyList(),
     val exchangeRates: List<LedgerExchangeRateEntity> = emptyList(),
     val savingsGoals: List<LedgerSavingsGoalEntity> = emptyList(),
     val schedules: List<LedgerScheduleEntity> = emptyList(),

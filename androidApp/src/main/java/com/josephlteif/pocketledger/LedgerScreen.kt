@@ -113,13 +113,12 @@ fun LedgerScreen(
     onSetAppearance: (AppearanceMode) -> Unit,
     onSetAppLockPin: (String?, Boolean) -> Unit,
     onUpdateHomeWidgets: (List<HomeWidget>) -> Unit,
-    onAddLoanContact: (String) -> Unit,
-    onDeleteLoanContact: (LoanContactUiItem) -> Unit,
+    loanActions: LoanActions,
     onImportBackupJson: suspend (String) -> String,
     onUndoDelete: () -> Unit,
     onDismissUndo: () -> Unit,
     onOpenEditor: (Editor) -> Unit,
-    onAdjustBalance: (LedgerAccount, Long) -> Unit,
+    onAdjustBalance: (LedgerAccount, Long, Boolean, String) -> Unit,
     onAssetTrade: (AssetTradeRequest) -> Unit,
     onToggleAccountInclude: (LedgerAccount) -> Unit,
     onAddCategory: (String, String?, Boolean) -> Unit,
@@ -127,8 +126,6 @@ fun LedgerScreen(
     onDeleteCategory: (CategoryUiItem) -> Unit,
     onAddBudget: (String, String, Long, Int, Boolean) -> Unit,
     onDeleteBudget: (BudgetUiItem) -> Unit,
-    onRecordLoanPayment: (LoanUiItem, Long, String) -> Unit,
-    onDeleteLoan: (LoanUiItem) -> Unit,
     onSaveExchangeRate: (String, String, String) -> Unit,
     onDeleteExchangeRate: (ExchangeRateUiItem) -> Unit,
     onAddSavingsGoal: (String, String, Long) -> Unit,
@@ -291,11 +288,7 @@ fun LedgerScreen(
                     onDeleteCategory = onDeleteCategory,
                     onAddBudget = onAddBudget,
                     onDeleteBudget = onDeleteBudget,
-                    onOpenAddLoan = { onOpenEditor(Editor(EditorMode.LOAN)) },
-                    onAddLoanContact = onAddLoanContact,
-                    onDeleteLoanContact = onDeleteLoanContact,
-                    onRecordLoanPayment = onRecordLoanPayment,
-                    onDeleteLoan = onDeleteLoan,
+                    loanActions = loanActions,
                     onSaveExchangeRate = onSaveExchangeRate,
                     onDeleteExchangeRate = onDeleteExchangeRate,
                     onAddSavingsGoal = onAddSavingsGoal,
@@ -432,6 +425,46 @@ private fun HomeTab(
             TextButton(onClick = onCustomizeHome) { Text("Choose widgets", color = LocalLedgerColors.current.accent) }
         }
         return
+    }
+    val today = remember { java.time.LocalDate.now() }
+    val uncategorizedCount = remember(entries) { entries.count { !it.isTransfer && it.loanId == null && it.categoryId == null } }
+    val dueSchedulesCount = remember(snapshot.schedules, today) { snapshot.schedules.count { it.isDue(today) } }
+    val attentionLoansCount = remember(snapshot.loans, today) {
+        snapshot.loans.count { val st = it.loanStatus(today); st == LoanStatus.OVERDUE || st == LoanStatus.DUE_SOON }
+    }
+    val totalAttention = (if (uncategorizedCount > 0) 1 else 0) + (if (dueSchedulesCount > 0) 1 else 0) + (if (attentionLoansCount > 0) 1 else 0)
+    if (totalAttention > 0) {
+        LedgerCard {
+            Text("Needs attention", color = LocalLedgerColors.current.warning, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            if (dueSchedulesCount > 0) {
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = onSeeScheduled).padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("$dueSchedulesCount scheduled ${if (dueSchedulesCount == 1) "item" else "items"} due", color = LocalLedgerColors.current.textPrimary, fontSize = 13.sp)
+                    Text("Review", color = LocalLedgerColors.current.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (attentionLoansCount > 0) {
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = onSeeLoans).padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("$attentionLoansCount ${if (attentionLoansCount == 1) "loan" else "loans"} due soon or overdue", color = LocalLedgerColors.current.textPrimary, fontSize = 13.sp)
+                    Text("Review", color = LocalLedgerColors.current.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (uncategorizedCount > 0) {
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = onSeeAllTransactions).padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("$uncategorizedCount uncategorized ${if (uncategorizedCount == 1) "transaction" else "transactions"}", color = LocalLedgerColors.current.textPrimary, fontSize = 13.sp)
+                    Text("View", color = LocalLedgerColors.current.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
     }
     for (widget in enabledWidgets) {
         when (widget) {
@@ -773,6 +806,9 @@ private fun LoansHomeCard(
     val lent = remember(records) { LedgerLoans.totalsByCurrency(records, LoanDirection.LENT) }
     val borrowed = remember(records) { LedgerLoans.totalsByCurrency(records, LoanDirection.BORROWED) }
     val currencies = remember(lent, borrowed) { (lent.keys + borrowed.keys).toList() }
+    val today = remember { java.time.LocalDate.now() }
+    val dueSoonCount = remember(loans, today) { loans.count { it.loanStatus(today) == LoanStatus.DUE_SOON } }
+    val overdueCount = remember(loans, today) { loans.count { it.loanStatus(today) == LoanStatus.OVERDUE } }
     LedgerCard {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Loans", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -788,6 +824,13 @@ private fun LoansHomeCard(
                     lent[code]?.let { Text("Lent ${formatCurrencyAmount(it, code, balancesHidden)}", color = colors.positive, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
                     borrowed[code]?.let { Text("Owed ${formatCurrencyAmount(it, code, balancesHidden)}", color = colors.expense, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
                 }
+            }
+        }
+        if (dueSoonCount > 0 || overdueCount > 0) {
+            HorizontalDivider(color = colors.divider)
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (dueSoonCount > 0) Text("Due soon: $dueSoonCount", color = colors.warning, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                if (overdueCount > 0) Text("Overdue: $overdueCount", color = colors.expense, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -1056,17 +1099,38 @@ private fun TransactionsTab(
             accountsById = accountsById,
             balancesHidden = balancesHidden,
         )
+        val categoryNodes = remember(categories) {
+            categories.associate {
+                it.id to CategoryNode(it.id, it.name, it.parentId, it.includeInTotals, it.isArchived)
+            }
+        }
         val dayFormat = remember { SimpleDateFormat("MMMM d, yyyy", Locale.getDefault()) }
         val grouped = remember(filtered) {
             filtered.groupBy { dayFormat.format(Date(it.createdAt)) }
         }
         for ((dayLabel, dayEntries) in grouped) {
+            val dayNetByCurrency = remember(dayEntries, accountsById) {
+                dayEntries.filter { !it.isTransfer }.groupBy { accountsById[it.accountId]?.currency ?: "USD" }
+                    .mapValues { (_, list) -> list.sumOf { if (it.isExpense) -it.amountMinor else it.amountMinor } }
+            }
             LedgerCard {
-                Text(dayLabel, color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("$dayLabel · ${dayEntries.size}", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    if (dayNetByCurrency.size == 1) {
+                        val (cur, net) = dayNetByCurrency.entries.single()
+                        val sign = if (net > 0L) "+" else ""
+                        TabularAmountText(
+                            if (balancesHidden) "••••" else "$sign${formatCurrencyAmount(net, cur)}",
+                            if (net >= 0L) colors.positive else colors.expense,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
                 dayEntries.forEachIndexed { index, entry ->
                     if (index > 0) HorizontalDivider(color = colors.divider)
-                    EntryRow(entry, accountsById[entry.accountId], balancesHidden) {
+                    val path = entry.categoryId?.let { LedgerCategories.path(it, categoryNodes) }
+                    EntryRow(entry, accountsById[entry.accountId], balancesHidden, categoryPath = path) {
                         onOpenEditor(Editor(EditorMode.EDIT_ENTRY, accountsById[entry.accountId], entry))
                     }
                 }
@@ -1143,6 +1207,36 @@ private fun AccountsTab(
     }
 
     IncludedBalancesCard(accounts = accounts, balances = balances, balancesHidden = balancesHidden)
+
+    // Net worth by currency (Assets / Liabilities / Net worth)
+    val netWorthByCurrency = remember(activeAccounts, balances) {
+        activeAccounts.groupBy { it.currency }.mapValues { (_, list) ->
+            var assets = 0L
+            var liabilities = 0L
+            list.forEach { acc ->
+                val v = physicalAssetValuationMinor(acc, balances[acc.id] ?: acc.openingMinor)
+                if (v >= 0L) assets += v else liabilities += -v
+            }
+            Triple(assets, liabilities, assets - liabilities)
+        }
+    }
+    if (netWorthByCurrency.isNotEmpty()) {
+        LedgerCard {
+            Text("Net worth by currency", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            netWorthByCurrency.entries.forEachIndexed { index, (cur, triple) ->
+                if (index > 0) HorizontalDivider(color = colors.divider)
+                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(cur, color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        MetricColumn("Assets", formatCurrencyAmount(triple.first, cur, balancesHidden), colors.positive)
+                        MetricColumn("Liabilities", formatCurrencyAmount(triple.second, cur, balancesHidden), colors.expense, Alignment.CenterHorizontally)
+                        MetricColumn("Net worth", formatCurrencyAmount(triple.third, cur, balancesHidden), if (triple.third >= 0L) colors.textPrimary else colors.expense, Alignment.End)
+                    }
+                }
+            }
+        }
+    }
 
     // Grouped by Account Type (matching iOS AccountsView)
     for (type in typeOrder) {
@@ -1229,11 +1323,7 @@ private fun MoreSubscreen(
     onDeleteCategory: (CategoryUiItem) -> Unit,
     onAddBudget: (String, String, Long, Int, Boolean) -> Unit,
     onDeleteBudget: (BudgetUiItem) -> Unit,
-    onOpenAddLoan: () -> Unit,
-    onAddLoanContact: (String) -> Unit,
-    onDeleteLoanContact: (LoanContactUiItem) -> Unit,
-    onRecordLoanPayment: (LoanUiItem, Long, String) -> Unit,
-    onDeleteLoan: (LoanUiItem) -> Unit,
+    loanActions: LoanActions,
     onSaveExchangeRate: (String, String, String) -> Unit,
     onDeleteExchangeRate: (ExchangeRateUiItem) -> Unit,
     onAddSavingsGoal: (String, String, Long) -> Unit,
@@ -1294,13 +1384,23 @@ private fun MoreSubscreen(
             BudgetsScreen(items, categoryItems, balancesHidden, month, { selected = it.toString() }, onAddBudget, onDeleteBudget)
         }
         MoreDestination.LOANS -> {
-            val loanItems = remember(snapshot.loans) {
-                snapshot.loans.map { LoanUiItem(it.id, it.personName, it.currency, it.isLent, it.principalMinor, it.settledMinor) }
-            }
-            val contactItems = remember(snapshot.loanContacts) {
-                snapshot.loanContacts.map { LoanContactUiItem(it.id, it.name) }
-            }
-            LoansScreen(loanItems, contactItems, snapshot, balancesHidden, onOpenAddLoan, onAddLoanContact, onDeleteLoanContact, onRecordLoanPayment, onDeleteLoan)
+            LoansMainScreen(
+                snapshot = snapshot,
+                balancesHidden = balancesHidden,
+                onOpenAddLoan = loanActions.onOpenAddLoan,
+                onEditLoan = loanActions.onEditLoan,
+                onAddPerson = loanActions.onAddPerson,
+                onRenamePerson = loanActions.onRenamePerson,
+                onMergePerson = loanActions.onMergePerson,
+                onDeletePerson = loanActions.onDeletePerson,
+                onRecordPayment = loanActions.onRecordPayment,
+                onRemovePayment = loanActions.onRemovePayment,
+                onSettlePerson = loanActions.onSettlePerson,
+                onUndoSettlement = loanActions.onUndoSettlement,
+                onResolveLoan = loanActions.onResolveLoan,
+                onResolvePersonAll = loanActions.onResolvePersonAll,
+                onDeleteLoan = loanActions.onDeleteLoan,
+            )
         }
         MoreDestination.EXCHANGE_RATES -> {
             val rateItems = remember(snapshot.exchangeRates) {

@@ -443,15 +443,19 @@ private fun AddScheduledDialog(
     var selectedAccountId by rememberSaveable { mutableStateOf(item?.accountId ?: selectableAccounts.firstOrNull()?.id.orEmpty()) }
     var isExpense by rememberSaveable { mutableStateOf(item?.isExpense ?: true) }
     var frequency by rememberSaveable { mutableStateOf(item?.frequency ?: RecurrenceFrequency.MONTHLY.name) }
-    var dateText by rememberSaveable { mutableStateOf(item?.nextDateText ?: LocalDate.now().plusMonths(1).toString()) }
-    val date = runCatching { LocalDate.parse(dateText) }.getOrNull()?.takeIf { it.year in 1..9999 }
+    var date by remember {
+        mutableStateOf(
+            item?.nextDateText?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: LocalDate.now().plusMonths(1),
+        )
+    }
+    var lastDayOfMonth by rememberSaveable { mutableStateOf(false) }
     var amountText by rememberSaveable { mutableStateOf(item?.let { formatRawMinorInput(it.amountMinor, it.currency) }.orEmpty()) }
     var note by rememberSaveable { mutableStateOf(item?.note.orEmpty()) }
 
     val selectedAccount = selectableAccounts.firstOrNull { it.id == selectedAccountId }
     val currency = selectedAccount?.currency ?: MoreSupportedCurrencies.first()
     val parsedAmount = remember(amountText, currency) { LedgerMoney.parseMinorUnits(amountText, currency) }
-    val canSave = date != null && selectedAccount != null && parsedAmount != null && parsedAmount > 0L
+    val canSave = selectedAccount != null && parsedAmount != null && parsedAmount > 0L
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -466,11 +470,17 @@ private fun AddScheduledDialog(
                 )
                 TransactionTypeChipRow(isExpense = isExpense, onSelect = { isExpense = it })
                 FrequencyChipSelector(selected = frequency, onSelect = { frequency = it })
-                OutlinedTextField(
-                    value = dateText, onValueChange = { dateText = it },
-                    label = { Text("Next date (YYYY-MM-DD)") }, isError = date == null,
-                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                LedgerDatePickerRow(
+                    label = "Next date",
+                    date = date,
+                    onDateSelected = { date = it },
                 )
+                if (frequency == RecurrenceFrequency.MONTHLY.name) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Last day of each month", fontSize = 13.sp)
+                        Switch(checked = lastDayOfMonth, onCheckedChange = { lastDayOfMonth = it })
+                    }
+                }
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { amountText = it },
@@ -491,10 +501,14 @@ private fun AddScheduledDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (selectedAccount != null && parsedAmount != null && date != null) {
-                        onConfirm(LedgerScheduleEntity(item?.id ?: UUID.randomUUID().toString(),
+                    if (selectedAccount != null && parsedAmount != null) {
+                        onConfirm(LedgerScheduleEntity(
+                            item?.id ?: UUID.randomUUID().toString(),
                             selectedAccount.id, parsedAmount, isExpense, note.trim(), frequency,
-                            date.year, date.monthValue, date.dayOfMonth, item?.isEnabled ?: true))
+                            date.year, date.monthValue, date.dayOfMonth, item?.isEnabled ?: true,
+                            monthlyDay = date.dayOfMonth,
+                            monthlyRule = if (lastDayOfMonth) "lastDayOfMonth" else "dayOfMonth",
+                        ))
                     }
                 },
                 enabled = canSave,

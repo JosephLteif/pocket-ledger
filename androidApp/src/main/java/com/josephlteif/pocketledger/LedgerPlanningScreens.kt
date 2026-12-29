@@ -101,6 +101,7 @@ fun CategoriesScreen(
     onDelete: (CategoryUiItem) -> Unit,
 ) {
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<CategoryUiItem?>(null) }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         PlanningHeaderRow(
@@ -121,7 +122,7 @@ fun CategoriesScreen(
                     CategoryRow(
                         item = item,
                         onToggleInclude = { onToggleInclude(item) },
-                        onDelete = { onDelete(item) },
+                        onDelete = { deleteTarget = item },
                     )
                 }
             }
@@ -136,6 +137,16 @@ fun CategoriesScreen(
                 onAdd(name, parentId, include)
                 showAddDialog = false
             },
+        )
+    }
+    deleteTarget?.let { target ->
+        LedgerConfirmDialog(
+            title = "Delete ${target.name}?",
+            body = "Categories used by subcategories, transactions, or budgets cannot be deleted.",
+            confirmLabel = "Delete",
+            destructive = true,
+            onConfirm = { onDelete(target); deleteTarget = null },
+            onDismiss = { deleteTarget = null },
         )
     }
 }
@@ -183,6 +194,7 @@ private fun CategoryRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AddCategoryDialog(
     parents: List<CategoryUiItem>,
@@ -198,7 +210,7 @@ private fun AddCategoryDialog(
         onDismissRequest = onDismiss,
         title = { Text("New category") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -208,10 +220,10 @@ private fun AddCategoryDialog(
                 )
                 if (parents.isNotEmpty()) {
                     Text("Parent category (optional)", fontSize = 12.sp, color = LocalLedgerColors.current.textSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = parentId == null, onClick = { parentId = null }, label = { Text("Top-level") })
-                        parents.take(3).forEach { parent ->
-                            FilterChip(selected = parentId == parent.id, onClick = { parentId = parent.id }, label = { Text(parent.name) })
+                        parents.forEach { parent ->
+                            FilterChip(selected = parentId == parent.id, onClick = { parentId = parent.id }, label = { Text(parent.path.ifBlank { parent.name }) })
                         }
                     }
                 }
@@ -246,16 +258,39 @@ fun BudgetsScreen(
 ) {
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<BudgetUiItem?>(null) }
+    var deleteTarget by remember { mutableStateOf<BudgetUiItem?>(null) }
     val current = month == YearMonth.now()
+    val totalsByCurrency = remember(items) {
+        items.groupBy { it.currency }.mapValues { (_, list) ->
+            list.sumOf { it.spentMinor } to list.sumOf { it.limitMinor }
+        }
+    }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { onMonth(month.minusMonths(1)) }, enabled = month.year > 1) { Text("Previous") }
-            Text(month.format(DateTimeFormatter.ofPattern("MMM yyyy")), color = LocalLedgerColors.current.textPrimary)
+            Text(month.format(DateTimeFormatter.ofPattern("MMMM yyyy")), color = LocalLedgerColors.current.textPrimary, fontWeight = FontWeight.SemiBold)
             TextButton(onClick = { onMonth(month.plusMonths(1)) }, enabled = month < YearMonth.now()) { Text("Next") }
         }
         if (current) {
             PlanningHeaderRow("Budgets", "Monthly spending limits by category", "Add", { showAddDialog = true })
+        }
+        if (totalsByCurrency.isNotEmpty()) {
+            LedgerCard {
+                Text("Monthly summary", color = LocalLedgerColors.current.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                totalsByCurrency.entries.forEachIndexed { idx, (cur, pair) ->
+                    if (idx > 0) HorizontalDivider(color = LocalLedgerColors.current.divider)
+                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(cur, color = LocalLedgerColors.current.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        TabularAmountText(
+                            "${formatCurrencyAmount(pair.first, cur, balancesHidden)} / ${formatCurrencyAmount(pair.second, cur, balancesHidden)}",
+                            if (pair.first > pair.second) LocalLedgerColors.current.expense else LocalLedgerColors.current.textPrimary,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+            }
         }
         if (items.isEmpty()) {
             PlanningEmptyCard(
@@ -269,7 +304,7 @@ fun BudgetsScreen(
                     balancesHidden = balancesHidden,
                     current = current,
                     onEdit = { editing = budget },
-                    onDelete = { onDelete(budget) },
+                    onDelete = { deleteTarget = budget },
                 )
             }
         }
@@ -286,6 +321,16 @@ fun BudgetsScreen(
                 editing = null
                 showAddDialog = false
             },
+        )
+    }
+    deleteTarget?.let { target ->
+        LedgerConfirmDialog(
+            title = "End budget?",
+            body = "Stops ${target.categoryName} from this month onward while preserving past monthly history.",
+            confirmLabel = "End budget",
+            destructive = true,
+            onConfirm = { onDelete(target); deleteTarget = null },
+            onDismiss = { deleteTarget = null },
         )
     }
 }
@@ -363,7 +408,9 @@ private fun AddBudgetDialog(
     var selectedCategoryId by rememberSaveable { mutableStateOf(editing?.categoryId ?: activeCategories.firstOrNull()?.id.orEmpty()) }
     var currency by rememberSaveable { mutableStateOf(editing?.currency ?: SupportedCurrencies.first()) }
     var rollover by rememberSaveable { mutableStateOf(editing?.rollover ?: false) }
-    var limitText by rememberSaveable { mutableStateOf("") }
+    var limitText by rememberSaveable(editing?.id) {
+        mutableStateOf(editing?.monthlyLimit?.let { formatAmount(it, editing.currency).replace(",", "") }.orEmpty())
+    }
     val parsedLimit = remember(limitText, currency) { LedgerMoney.parseMinorUnits(limitText, currency) }
     val canSave = selectedCategoryId.isNotEmpty() && parsedLimit != null && parsedLimit > 0L
 
@@ -416,246 +463,20 @@ private fun AddBudgetDialog(
 }
 
 @Composable
-fun LoansScreen(
-    items: List<LoanUiItem>,
-    contacts: List<LoanContactUiItem>,
-    snapshot: LedgerSnapshot,
-    balancesHidden: Boolean,
-    onOpenAddLoan: () -> Unit,
-    onAddContact: (String) -> Unit,
-    onDeleteContact: (LoanContactUiItem) -> Unit,
-    onRecordPayment: (LoanUiItem, Long, String) -> Unit,
-    onDelete: (LoanUiItem) -> Unit,
-) {
-    var paymentTarget by remember { mutableStateOf<LoanUiItem?>(null) }
-
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        PlanningHeaderRow(
-            title = "Loans",
-            subtitle = "Track money lent and borrowed",
-            actionLabel = "Add",
-            onAction = onOpenAddLoan,
-        )
-        LoanContactsCard(contacts = contacts, onAddContact = onAddContact, onDeleteContact = onDeleteContact)
-        if (items.isNotEmpty()) {
-            LoansSummaryCard(items = items, balancesHidden = balancesHidden)
-        }
-        if (items.isEmpty()) {
-            PlanningEmptyCard(
-                title = "No loans recorded",
-                body = "Track personal loans and record partial or full repayments.",
-            )
-        } else {
-            for (loan in items) {
-                LoanCard(
-                    item = loan,
-                    payments = snapshot.entries.filter { it.loanId == loan.id },
-                    balancesHidden = balancesHidden,
-                    onRecordPayment = { paymentTarget = loan },
-                    onDelete = { onDelete(loan) },
-                )
-            }
-        }
-    }
-
-    paymentTarget?.let { loan ->
-        RecordLoanPaymentDialog(
-            loan = loan,
-            accounts = snapshot.accounts.filter { it.canSettle(loan.currency) },
-            onDismiss = { paymentTarget = null },
-            onConfirm = { amount, accountId ->
-                onRecordPayment(loan, amount, accountId)
-                paymentTarget = null
-            },
-        )
-    }
-}
-
-@Composable
-private fun LoansSummaryCard(items: List<LoanUiItem>, balancesHidden: Boolean) {
-    val colors = LocalLedgerColors.current
-    val grouped = remember(items) { items.groupBy { it.currency } }
-
-    LedgerCard {
-        Text("Outstanding summary", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(8.dp))
-        grouped.entries.forEachIndexed { index, (currency, loans) ->
-            if (index > 0) HorizontalDivider(color = colors.divider)
-            fun total(isLent: Boolean): Long? {
-                return LedgerTotals.sumMinorUnits(loans.filter { it.isLent == isLent }.map {
-                    LedgerLoans.outstandingMinorUnits(it.principalMinor, it.settledMinor) ?: return null
-                })
-            }
-            val lent = total(true)
-            val borrowed = total(false)
-            if (lent == null || borrowed == null) {
-                Text("$currency amount out of range", color = colors.expense)
-                return@forEachIndexed
-            }
-            val net = lent - borrowed
-            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(currency, color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    MetricColumn("Lent", formatCurrencyAmount(lent, currency, balancesHidden), colors.positive)
-                    MetricColumn("Borrowed", formatCurrencyAmount(borrowed, currency, balancesHidden), colors.expense, Alignment.CenterHorizontally)
-                    MetricColumn("Net", formatCurrencyAmount(net, currency, balancesHidden), if (net >= 0L) colors.positive else colors.expense, Alignment.End)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LoanCard(
-    item: LoanUiItem,
-    payments: List<LedgerEntry>,
-    balancesHidden: Boolean,
-    onRecordPayment: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val colors = LocalLedgerColors.current
-    val outstanding = max(0L, item.principalMinor - item.settledMinor)
-    val progress = if (item.principalMinor > 0L) (item.settledMinor.toFloat() / item.principalMinor.toFloat()).coerceIn(0f, 1f) else 1f
-    val tint = if (item.isLent) colors.positive else colors.expense
-
-    LedgerCard {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(item.personName, color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${if (item.isLent) "Lent" else "Borrowed"} · ${item.currency}", color = tint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            }
-            if (payments.isEmpty()) IconButton(onClick = onDelete) {
-                Icon(Icons.Filled.Delete, contentDescription = "Delete loan", tint = colors.textSecondary)
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        LinearProgressIndicator(
-            progress = { progress },
-            modifier = Modifier.fillMaxWidth().height(6.dp),
-            color = tint,
-            trackColor = colors.surfaceElevated,
-        )
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            MetricColumn("Outstanding", formatCurrencyAmount(outstanding, item.currency, balancesHidden), tint)
-            MetricColumn("Settled", formatCurrencyAmount(item.settledMinor, item.currency, balancesHidden), colors.textPrimary, Alignment.CenterHorizontally)
-            MetricColumn("Principal", formatCurrencyAmount(item.principalMinor, item.currency, balancesHidden), colors.textSecondary, Alignment.End)
-        }
-        PaymentHistory(payments, item.currency, balancesHidden)
-        if (outstanding > 0L) {
-            Spacer(Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = onRecordPayment,
-                border = BorderStroke(1.dp, colors.divider),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text("Record payment", color = colors.accent, fontSize = 13.sp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun AddLoanDialog(
-    onDismiss: () -> Unit,
-    onConfirm: (personName: String, currency: String, isLent: Boolean, principalMinor: Long) -> Unit,
-) {
-    var personName by rememberSaveable { mutableStateOf("") }
-    var isLent by rememberSaveable { mutableStateOf(true) }
-    var currency by rememberSaveable { mutableStateOf(SupportedCurrencies.first()) }
-    var principalText by rememberSaveable { mutableStateOf("") }
-    val principalMinor = remember(principalText, currency) { LedgerMoney.parseMinorUnits(principalText, currency) }
-    val trimmedName = personName.trim()
-    val canSave = trimmedName.isNotEmpty() && principalMinor != null && principalMinor > 0L
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("New loan") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = isLent, onClick = { isLent = true }, label = { Text("Lent") })
-                    FilterChip(selected = !isLent, onClick = { isLent = false }, label = { Text("Borrowed") })
-                }
-                OutlinedTextField(
-                    value = personName,
-                    onValueChange = { personName = it },
-                    label = { Text("Person") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                CurrencyChipRow(selected = currency, onSelect = { currency = it })
-                OutlinedTextField(
-                    value = principalText,
-                    onValueChange = { principalText = it },
-                    label = { Text("Principal ($currency)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { principalMinor?.let { onConfirm(trimmedName, currency, isLent, it) } }, enabled = canSave) {
-                Text("Save")
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
-}
-
-@Composable
-private fun RecordLoanPaymentDialog(
-    loan: LoanUiItem,
-    accounts: List<LedgerAccount>,
-    onDismiss: () -> Unit,
-    onConfirm: (Long, String) -> Unit,
-) {
-    var accountId by rememberSaveable { mutableStateOf(accounts.firstOrNull()?.id) }
-    var amountText by rememberSaveable { mutableStateOf("") }
-    val amountMinor = remember(amountText, loan.currency) { LedgerMoney.parseMinorUnits(amountText, loan.currency) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Record payment") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${loan.personName} (${loan.currency})", fontSize = 13.sp, color = LocalLedgerColors.current.textSecondary)
-                PaymentAccounts(accounts, accountId, { accountId = it }, optional = false)
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { amountText = it },
-                    label = { Text("Payment amount (${loan.currency})") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { amountMinor?.let { amount -> accountId?.let { onConfirm(amount, it) } } },
-                enabled = accountId != null && amountMinor != null && amountMinor in 1..(loan.principalMinor - loan.settledMinor),
-            ) { Text("Record") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
-}
-
-@Composable
 fun ExchangeRatesScreen(
     items: List<ExchangeRateUiItem>,
     onSave: (base: String, quote: String, rateText: String) -> Unit,
     onDelete: (ExchangeRateUiItem) -> Unit,
 ) {
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
+    var editingRate by remember { mutableStateOf<ExchangeRateUiItem?>(null) }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         PlanningHeaderRow(
             title = "Exchange rates",
             subtitle = "Manual offline currency rates",
             actionLabel = "Add",
-            onAction = { showAddDialog = true },
+            onAction = { editingRate = null; showAddDialog = true },
         )
         if (items.isEmpty()) {
             PlanningEmptyCard(
@@ -666,7 +487,11 @@ fun ExchangeRatesScreen(
             LedgerCard {
                 items.forEachIndexed { index, rate ->
                     if (index > 0) HorizontalDivider(color = LocalLedgerColors.current.divider)
-                    ExchangeRateRow(rate = rate, onDelete = { onDelete(rate) })
+                    ExchangeRateRow(
+                        rate = rate,
+                        onEdit = { editingRate = rate; showAddDialog = true },
+                        onDelete = { onDelete(rate) },
+                    )
                 }
             }
         }
@@ -675,17 +500,19 @@ fun ExchangeRatesScreen(
 
     if (showAddDialog) {
         AddExchangeRateDialog(
-            onDismiss = { showAddDialog = false },
+            initial = editingRate,
+            onDismiss = { showAddDialog = false; editingRate = null },
             onConfirm = { base, quote, rateText ->
                 onSave(base, quote, rateText)
                 showAddDialog = false
+                editingRate = null
             },
         )
     }
 }
 
 @Composable
-private fun ExchangeRateRow(rate: ExchangeRateUiItem, onDelete: () -> Unit) {
+private fun ExchangeRateRow(rate: ExchangeRateUiItem, onEdit: () -> Unit, onDelete: () -> Unit) {
     val colors = LocalLedgerColors.current
     Row(
         Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -696,6 +523,7 @@ private fun ExchangeRateRow(rate: ExchangeRateUiItem, onDelete: () -> Unit) {
             Text("${rate.baseCurrency} → ${rate.quoteCurrency}", color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Text("1 ${rate.baseCurrency} = ${rate.rateText} ${rate.quoteCurrency}", color = colors.textSecondary, fontSize = 13.sp)
         }
+        TextButton(onClick = onEdit) { Text("Edit", color = colors.accent, fontSize = 12.sp) }
         IconButton(onClick = onDelete) {
             Icon(Icons.Filled.Delete, contentDescription = "Delete exchange rate", tint = colors.textSecondary)
         }
@@ -754,13 +582,21 @@ private fun ConversionPreviewCard(rates: List<ExchangeRateUiItem>) {
 
 @Composable
 private fun AddExchangeRateDialog(
+    initial: ExchangeRateUiItem? = null,
     onDismiss: () -> Unit,
     onConfirm: (base: String, quote: String, rateText: String) -> Unit,
 ) {
-    var base by rememberSaveable { mutableStateOf("USD") }
-    var quote by rememberSaveable { mutableStateOf("LBP") }
-    var rateText by rememberSaveable { mutableStateOf("") }
+    val colors = LocalLedgerColors.current
+    var base by rememberSaveable(initial?.id) { mutableStateOf(initial?.baseCurrency ?: "USD") }
+    var quote by rememberSaveable(initial?.id) { mutableStateOf(initial?.quoteCurrency ?: "LBP") }
+    var rateText by rememberSaveable(initial?.id) { mutableStateOf(initial?.rateText.orEmpty()) }
     val trimmedRate = rateText.trim()
+    val parsedDecimal = remember(trimmedRate) { runCatching { trimmedRate.toBigDecimal() }.getOrNull()?.takeIf { it.signum() > 0 } }
+    val inversePreview = remember(parsedDecimal) {
+        parsedDecimal?.let {
+            runCatching { java.math.BigDecimal.ONE.divide(it, 6, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString() }.getOrNull()
+        }
+    }
     val validRate = remember(base, quote, trimmedRate) {
         base != quote && LedgerConversion.convertMinorUnits(
             minorUnits = if (base == "LBP") 1L else 100L,
@@ -772,15 +608,25 @@ private fun AddExchangeRateDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Save exchange rate") },
+        title = { Text(if (initial != null) "Edit exchange rate" else "Save exchange rate") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Base currency", fontSize = 12.sp, color = LocalLedgerColors.current.textSecondary)
+                Text("Base currency", fontSize = 12.sp, color = colors.textSecondary)
                 CurrencyChipRow(selected = base, onSelect = { next ->
                     base = next
                     if (quote == next) quote = SupportedCurrencies.first { it != next }
                 })
-                Text("Quote currency", fontSize = 12.sp, color = LocalLedgerColors.current.textSecondary)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Quote currency", fontSize = 12.sp, color = colors.textSecondary)
+                    TextButton(onClick = {
+                        val oldBase = base
+                        base = quote
+                        quote = oldBase
+                        if (inversePreview != null) rateText = inversePreview
+                    }) {
+                        Text("Swap currencies", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
                 CurrencyChipRow(selected = quote, onSelect = { next ->
                     quote = next
                     if (base == next) base = SupportedCurrencies.first { it != next }
@@ -793,6 +639,10 @@ private fun AddExchangeRateDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (validRate && inversePreview != null) {
+                    Text("1 $base = $trimmedRate $quote", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("1 $quote = $inversePreview $base", color = colors.textSecondary, fontSize = 12.sp)
+                }
             }
         },
         confirmButton = {
@@ -803,7 +653,7 @@ private fun AddExchangeRateDialog(
 }
 
 @Composable
-private fun PlanningHeaderRow(
+internal fun PlanningHeaderRow(
     title: String,
     subtitle: String,
     actionLabel: String,
@@ -848,7 +698,7 @@ private fun CurrencyChipRow(selected: String, onSelect: (String) -> Unit) {
 }
 
 @Composable
-private fun MetricColumn(
+internal fun MetricColumn(
     label: String,
     value: String,
     valueColor: Color,

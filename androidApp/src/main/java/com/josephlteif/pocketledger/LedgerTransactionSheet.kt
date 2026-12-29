@@ -79,13 +79,13 @@ fun TransactionEditorSheet(
     busy: Boolean,
     error: String?,
     dismiss: () -> Unit,
-    onSaveEntry: (existing: LedgerEntry?, account: LedgerAccount, isExpense: Boolean, amountMinor: Long, note: String, categoryId: String?) -> Unit,
+    onSaveEntry: (existing: LedgerEntry?, account: LedgerAccount, isExpense: Boolean, amountMinor: Long, note: String, categoryId: String?, createdAt: Long) -> Unit,
     onDeleteEntry: (LedgerEntry) -> Unit,
     receipts: List<LedgerReceiptEntity>,
     onAddReceipt: (LedgerReceiptEntity) -> Unit,
     onRemoveReceipt: (LedgerReceiptEntity) -> Unit,
-    onSaveTransfer: (from: LedgerAccount, to: LedgerAccount, fromMinor: Long, toMinor: Long, note: String) -> Unit,
-    onSaveSchedule: (account: LedgerAccount, isExpense: Boolean, amountMinor: Long, note: String, frequency: String) -> Unit,
+    onSaveTransfer: (from: LedgerAccount, to: LedgerAccount, fromMinor: Long, toMinor: Long, note: String, createdAt: Long) -> Unit,
+    onSaveSchedule: (account: LedgerAccount, isExpense: Boolean, amountMinor: Long, note: String, frequency: String, categoryId: String?) -> Unit,
 ) {
     val colors = LocalLedgerColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -105,6 +105,12 @@ fun TransactionEditorSheet(
     }
     var categoryId by rememberSaveable(form.mode, form.entry?.id) { mutableStateOf(form.entry?.categoryId) }
     var note by rememberSaveable(form.mode, form.entry?.id) { mutableStateOf(form.entry?.note.orEmpty()) }
+    var selectedDate by remember(form.mode, form.entry?.id) {
+        mutableStateOf(
+            form.entry?.createdAt?.takeIf { it > 0L }?.let { epochMillisToLocalDate(it) } ?: java.time.LocalDate.now(),
+        )
+    }
+    var confirmDelete by remember { mutableStateOf(false) }
 
     val fromAccount = selectableAccounts.firstOrNull { it.id == fromId } ?: initialAccount
     val transferPeers = activeAccounts.filter { fromAccount != null && it.id != fromAccount.id }
@@ -160,6 +166,13 @@ fun TransactionEditorSheet(
                 onSave = {
                     val value = requireNotNull(minor)
                     val trimmedNote = note.trim()
+                    val dateMillis = if (editingEntry != null && selectedDate == epochMillisToLocalDate(editingEntry.createdAt)) {
+                        editingEntry.createdAt
+                    } else if (selectedDate == java.time.LocalDate.now()) {
+                        System.currentTimeMillis()
+                    } else {
+                        localDateToEpochMillis(selectedDate)
+                    }
                     when {
                         editingEntry != null -> onSaveEntry(
                             editingEntry,
@@ -168,15 +181,16 @@ fun TransactionEditorSheet(
                             value,
                             trimmedNote,
                             categoryId,
+                            dateMillis,
                         )
                         kind == TxKind.TRANSFER -> {
                             val source = requireNotNull(fromAccount)
                             val destination = requireNotNull(toAccount)
                             val toMinor = if (source.currency == destination.currency) value else requireNotNull(convertedToMinor)
-                            onSaveTransfer(source, destination, value, toMinor, trimmedNote)
+                            onSaveTransfer(source, destination, value, toMinor, trimmedNote, dateMillis)
                         }
-                        isScheduled -> onSaveSchedule(requireNotNull(fromAccount), kind == TxKind.EXPENSE, value, trimmedNote, frequency.code)
-                        else -> onSaveEntry(null, requireNotNull(fromAccount), kind == TxKind.EXPENSE, value, trimmedNote, categoryId)
+                        isScheduled -> onSaveSchedule(requireNotNull(fromAccount), kind == TxKind.EXPENSE, value, trimmedNote, frequency.code, categoryId)
+                        else -> onSaveEntry(null, requireNotNull(fromAccount), kind == TxKind.EXPENSE, value, trimmedNote, categoryId, dateMillis)
                     }
                 },
             )
@@ -219,10 +233,14 @@ fun TransactionEditorSheet(
                 onSelectTo = { toId = it },
             )
             if (crossCurrencyPair != null) {
+                val savedRate = remember(crossCurrencyPair, exchangeRates) {
+                    prefillExchangeRate(crossCurrencyPair.first, crossCurrencyPair.second, exchangeRates)
+                }
                 ExchangeRateSectionCard(
                     fromCurrency = crossCurrencyPair.first,
                     toCurrency = crossCurrencyPair.second,
                     rateText = rateText,
+                    savedRate = savedRate,
                     convertedToMinor = convertedToMinor,
                     hasValidRate = hasValidRate,
                     hasAmount = minor != null && minor > 0L,
@@ -230,10 +248,13 @@ fun TransactionEditorSheet(
                 )
             }
             DetailsSectionCard(
-                showCategories = kind != TxKind.TRANSFER && !isScheduled,
+                showCategories = kind != TxKind.TRANSFER,
+                showDate = !isScheduled,
+                selectedDate = selectedDate,
                 categories = categories,
                 selectedCategoryId = categoryId,
                 note = note,
+                onDateSelected = { selectedDate = it },
                 onSelectCategory = { categoryId = it },
                 onNoteChange = { note = it },
             )
@@ -245,12 +266,25 @@ fun TransactionEditorSheet(
                 TextButton(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !busy,
-                    onClick = { onDeleteEntry(editingEntry) },
+                    onClick = { confirmDelete = true },
                 ) {
                     Text("Delete transaction", color = colors.expense, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
+    }
+    if (confirmDelete && editingEntry != null) {
+        LedgerConfirmDialog(
+            title = "Delete transaction?",
+            body = "You can undo this immediately from the banner.",
+            confirmLabel = "Delete",
+            destructive = true,
+            onConfirm = {
+                confirmDelete = false
+                onDeleteEntry(editingEntry)
+            },
+            onDismiss = { confirmDelete = false },
+        )
     }
 }
 
@@ -466,6 +500,7 @@ private fun ExchangeRateSectionCard(
     fromCurrency: String,
     toCurrency: String,
     rateText: String,
+    savedRate: String,
     convertedToMinor: Long?,
     hasValidRate: Boolean,
     hasAmount: Boolean,
@@ -475,7 +510,14 @@ private fun ExchangeRateSectionCard(
     val showError = (!hasValidRate && rateText.isNotBlank()) ||
         (hasAmount && (convertedToMinor == null || convertedToMinor <= 0L))
     LedgerCard {
-        Text("Exchange rate", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Exchange rate", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            if (savedRate.isNotBlank() && savedRate != rateText) {
+                TextButton(onClick = { onRateChange(savedRate) }) {
+                    Text("Use saved rate", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
         Spacer(Modifier.height(6.dp))
         OutlinedTextField(
             value = rateText,
@@ -553,17 +595,30 @@ private fun AccountDropdownField(
 @Composable
 private fun DetailsSectionCard(
     showCategories: Boolean,
+    showDate: Boolean,
+    selectedDate: java.time.LocalDate,
     categories: List<LedgerCategoryEntity>,
     selectedCategoryId: String?,
     note: String,
+    onDateSelected: (java.time.LocalDate) -> Unit,
     onSelectCategory: (String?) -> Unit,
     onNoteChange: (String) -> Unit,
 ) {
     LedgerCard {
+        if (showDate) {
+            LedgerDatePickerRow(
+                label = "Date",
+                date = selectedDate,
+                onDateSelected = onDateSelected,
+            )
+            Spacer(Modifier.height(12.dp))
+        }
         if (showCategories) {
-            CategoryDropdownField(
-                categories = categories.filter { !it.isArchived },
-                selectedId = selectedCategoryId,
+            CategoryBreadcrumbPickerField(
+                label = "Category",
+                categories = categories,
+                selectedCategoryId = selectedCategoryId,
+                allowNone = true,
                 onSelect = onSelectCategory,
             )
             Spacer(Modifier.height(12.dp))
@@ -574,7 +629,8 @@ private fun DetailsSectionCard(
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Note (optional)") },
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            singleLine = true,
+            minLines = 2,
+            maxLines = 4,
         )
     }
 }

@@ -150,7 +150,7 @@ fun AccountDetailContent(
     hasSameCurrencyPeer: Boolean,
     balancesHidden: Boolean,
     onOpenEditor: (Editor) -> Unit,
-    onAdjustBalance: (LedgerAccount, Long) -> Unit,
+    onAdjustBalance: (LedgerAccount, Long, Boolean, String) -> Unit,
     onToggleIncludeInTotals: (LedgerAccount) -> Unit,
 ) {
     val colors = LocalLedgerColors.current
@@ -320,8 +320,8 @@ fun AccountDetailContent(
             account = account,
             currentBalance = balance,
             onDismiss = { showAdjustDialog = false },
-            onConfirm = { targetMinor ->
-                onAdjustBalance(account, targetMinor)
+            onConfirm = { targetMinor, countAsTx, note ->
+                onAdjustBalance(account, targetMinor, countAsTx, note)
                 showAdjustDialog = false
             },
         )
@@ -354,17 +354,20 @@ private fun AdjustBalanceDialog(
     account: LedgerAccount,
     currentBalance: Long,
     onDismiss: () -> Unit,
-    onConfirm: (Long) -> Unit,
+    onConfirm: (Long, Boolean, String) -> Unit,
 ) {
     val colors = LocalLedgerColors.current
-    var text by rememberSaveable { mutableStateOf("") }
+    var text by rememberSaveable { mutableStateOf(formatAmount(currentBalance, account.currency).replace(",", "")) }
+    var countAsTransaction by rememberSaveable { mutableStateOf(true) }
+    var note by rememberSaveable { mutableStateOf("Balance adjustment") }
     val sep = DecimalFormatSymbols.getInstance().decimalSeparator
     val target = LedgerMoney.parseMinorUnits(text.replace(sep, '.'), account.currency)
     val delta = target?.let { it - currentBalance }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Adjust balance") },
+        containerColor = colors.surface,
+        title = { Text("Adjust balance", fontWeight = FontWeight.SemiBold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Current: ${formatCurrencyAmount(currentBalance, account.currency)}", color = colors.textSecondary, fontSize = 13.sp)
@@ -376,6 +379,29 @@ private fun AdjustBalanceDialog(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Count as transaction", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (countAsTransaction) "Records a balance adjustment entry" else "Updates opening balance silently",
+                            color = colors.textSecondary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(checked = countAsTransaction, onCheckedChange = { countAsTransaction = it })
+                }
+                if (countAsTransaction) {
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = { note = it },
+                        label = { Text("Note (optional)") },
+                        singleLine = true,
+                    )
+                }
                 if (delta != null && delta != 0L) {
                     val sign = if (delta > 0) "+" else ""
                     Text("Adjustment: $sign${formatCurrencyAmount(delta, account.currency)}", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -383,8 +409,11 @@ private fun AdjustBalanceDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = target != null && delta != 0L, onClick = { onConfirm(requireNotNull(target)) }) {
-                Text("Save")
+            TextButton(
+                enabled = target != null && delta != 0L,
+                onClick = { onConfirm(requireNotNull(target), countAsTransaction, note.trim().ifBlank { "Balance adjustment" }) },
+            ) {
+                Text("Save", color = colors.accent, fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
@@ -424,11 +453,13 @@ fun EntryRow(
     entry: LedgerEntry,
     account: LedgerAccount?,
     balancesHidden: Boolean,
+    categoryPath: String? = null,
     onClick: () -> Unit,
 ) {
     val colors = LocalLedgerColors.current
     val currency = account?.currency ?: "USD"
     val type = when {
+        entry.loanId != null -> "Loan"
         entry.isTransfer -> "Transfer"
         entry.isExpense -> "Expense"
         else -> "Income"
@@ -454,10 +485,15 @@ fun EntryRow(
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val subtitle = listOfNotNull(account?.name, date).joinToString(" · ")
-            Text(subtitle, color = colors.textSecondary, fontSize = 12.sp)
+            val badge = when {
+                entry.loanId != null -> "Loan"
+                entry.isTransfer -> "Transfer"
+                else -> categoryPath
+            }
+            val subtitle = listOfNotNull(account?.name, badge, date).joinToString(" · ")
+            Text(subtitle, color = colors.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text(signedAmount, color = tint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        TabularAmountText(signedAmount, tint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 

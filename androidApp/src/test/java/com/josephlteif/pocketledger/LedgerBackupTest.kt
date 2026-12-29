@@ -21,11 +21,11 @@ class LedgerBackupTest {
         receipts = listOf(receipt),
         budgets = listOf(budget),
         budgetLimits = listOf(LedgerBudgetLimitEntity(budget.id, 202502, 1300)),
-        loans = listOf(LedgerLoanEntity(id(), "A", "USD", true, 1000, 200)),
-        savingsGoals = listOf(LedgerSavingsGoalEntity(id(), "Trip", "USD", 5000, 250)),
+        loans = listOf(LedgerLoanEntity(id(), "A", "USD", true, 1000, 200, startedAt = 1736500000000L)),
+        savingsGoals = listOf(LedgerSavingsGoalEntity(id(), "Trip", "USD", 5000, 250, targetDate = 1767225600000L)),
         exchangeRates = listOf(LedgerExchangeRateEntity("USD-EUR", "USD", "EUR", "0.933")),
-        templates = listOf(LedgerTemplateEntity(id(), "Lunch", account.id, 300, true, "Café")),
-        schedules = listOf(LedgerScheduleEntity(id(), account.id, 300, true, "Lunch", "MONTHLY", 2026, 1, 31)),
+        templates = listOf(LedgerTemplateEntity(id(), "Lunch", account.id, 300, true, "Café", categoryId = category.id)),
+        schedules = listOf(LedgerScheduleEntity(id(), account.id, 300, true, "Lunch", "MONTHLY", 2026, 1, 31, true, category.id, 31, "dayOfMonth")),
         loanContacts = listOf(LedgerLoanContactEntity(id(), "A")),
     )
 

@@ -7,11 +7,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import androidx.compose.ui.platform.LocalContext
 import com.josephlteif.pocketledger.shared.CategoryNode
 import com.josephlteif.pocketledger.shared.LedgerCategories
@@ -35,8 +42,9 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class MetricsPeriod(val label: String) {
-    THIS_MONTH("This month"),
-    ALL_TIME("All time"),
+    MONTH("Month"),
+    YEAR("Year"),
+    ALL_TIME("All"),
 }
 
 private data class CategorySpendItem(
@@ -44,6 +52,7 @@ private data class CategorySpendItem(
     val totalMinor: Long,
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MetricsScreen(
     accounts: List<LedgerAccount>,
@@ -52,21 +61,54 @@ fun MetricsScreen(
     categories: Map<String, CategoryNode>,
     balancesHidden: Boolean,
 ) {
-    var period by rememberSaveable { mutableStateOf(MetricsPeriod.THIS_MONTH) }
+    var period by rememberSaveable { mutableStateOf(MetricsPeriod.MONTH) }
+    var selectedMonthStr by rememberSaveable { mutableStateOf(YearMonth.now().toString()) }
+    var selectedYear by rememberSaveable { mutableStateOf(YearMonth.now().year) }
+    val selectedMonth = YearMonth.parse(selectedMonthStr)
     val accountsById = remember(accounts) { accounts.associateBy { it.id } }
     val preferences = LocalContext.current.getSharedPreferences("pocket_ledger_prefs", android.content.Context.MODE_PRIVATE)
     var adjustments by remember { mutableStateOf(preferences.getBoolean("metrics_adjustments", false)) }
-    val monthStartMillis = currentMonthStartMillis()
-    val periodEntries = remember(entries, categories, period, monthStartMillis, adjustments) {
-        val end = Calendar.getInstance().apply { timeInMillis = monthStartMillis; add(Calendar.MONTH, 1) }.timeInMillis
+    val periodEntries = remember(entries, categories, period, selectedMonth, selectedYear, adjustments) {
+        val zone = ZoneId.systemDefault()
+        val (start, end) = when (period) {
+            MetricsPeriod.MONTH -> {
+                val s = selectedMonth.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                val e = selectedMonth.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                s to e
+            }
+            MetricsPeriod.YEAR -> {
+                val s = YearMonth.of(selectedYear, 1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                val e = YearMonth.of(selectedYear + 1, 1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                s to e
+            }
+            MetricsPeriod.ALL_TIME -> Long.MIN_VALUE to Long.MAX_VALUE
+        }
         entries.filter {
-            (period == MetricsPeriod.ALL_TIME || it.createdAt in monthStartMillis until end) &&
+            (period == MetricsPeriod.ALL_TIME || it.createdAt in start until end) &&
                 LedgerCategories.isIncludedInTotals(it.categoryId, categories, adjustments)
         }
     }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         MetricsPeriodRow(selected = period, onSelect = { period = it })
+        if (period != MetricsPeriod.ALL_TIME) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = {
+                    if (period == MetricsPeriod.MONTH) selectedMonthStr = selectedMonth.minusMonths(1).toString()
+                    else selectedYear -= 1
+                }) { Text("Previous") }
+                Text(
+                    if (period == MetricsPeriod.MONTH) selectedMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy")) else selectedYear.toString(),
+                    color = LocalLedgerColors.current.textPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                val canForward = if (period == MetricsPeriod.MONTH) selectedMonth < YearMonth.now() else selectedYear < YearMonth.now().year
+                TextButton(enabled = canForward, onClick = {
+                    if (period == MetricsPeriod.MONTH) selectedMonthStr = selectedMonth.plusMonths(1).toString()
+                    else selectedYear += 1
+                }) { Text("Next") }
+            }
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Include balance adjustments", Modifier.weight(1f), color = LocalLedgerColors.current.textPrimary)
             Switch(checked = adjustments, onCheckedChange = {
@@ -79,6 +121,7 @@ fun MetricsScreen(
             accountsById = accountsById,
             balancesHidden = balancesHidden,
         )
+        MetricsActivityMixCard(entries = periodEntries)
         SpendingByCategoryCard(
             entries = periodEntries,
             accountsById = accountsById,
@@ -93,18 +136,43 @@ fun MetricsScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MetricsPeriodRow(
     selected: MetricsPeriod,
     onSelect: (MetricsPeriod) -> Unit,
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (option in MetricsPeriod.entries) {
-            FilterChip(
+    val colors = LocalLedgerColors.current
+    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+        MetricsPeriod.entries.forEachIndexed { index, option ->
+            SegmentedButton(
                 selected = selected == option,
                 onClick = { onSelect(option) },
-                label = { Text(option.label) },
+                shape = SegmentedButtonDefaults.itemShape(index, MetricsPeriod.entries.size),
+                colors = SegmentedButtonDefaults.colors(
+                    activeContainerColor = colors.accent.copy(alpha = 0.16f),
+                    activeContentColor = colors.accent,
+                    activeBorderColor = colors.accent,
+                ),
+                label = { Text(option.label, fontSize = 13.sp, fontWeight = FontWeight.Medium) },
             )
+        }
+    }
+}
+
+@Composable
+private fun MetricsActivityMixCard(entries: List<LedgerEntry>) {
+    val colors = LocalLedgerColors.current
+    val expenses = remember(entries) { entries.count { !it.isTransfer && it.isExpense } }
+    val income = remember(entries) { entries.count { !it.isTransfer && !it.isExpense } }
+    val transfers = remember(entries) { entries.filter { it.isTransfer }.map { it.transactionId ?: it.id }.distinct().size }
+    LedgerCard {
+        Text("Activity mix", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            MetricsValueColumn("Expenses", expenses.toString(), colors.expense)
+            MetricsValueColumn("Income", income.toString(), colors.income, Alignment.CenterHorizontally)
+            MetricsValueColumn("Transfers", transfers.toString(), colors.accent, Alignment.End)
         }
     }
 }

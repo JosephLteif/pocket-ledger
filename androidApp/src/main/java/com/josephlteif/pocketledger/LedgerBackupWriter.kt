@@ -39,6 +39,7 @@ fun exportSnapshotAsV1Json(snapshot: LedgerSnapshot): String {
     val transactions = data.byId("transactions")
     val loanById = snapshot.loans.associateBy { it.id }
     val receiptIds = snapshot.receipts.groupBy { it.entryId }
+    val loanPaymentsByTx = snapshot.loanPayments.filter { it.transactionId != null }.associateBy { it.transactionId }
     val grouped = snapshot.entries.groupBy { it.transactionId ?: it.id }
     val exported = grouped.map { (id, legs) ->
         val first = legs.first()
@@ -65,10 +66,13 @@ fun exportSnapshotAsV1Json(snapshot: LedgerSnapshot): String {
                 .put("androidReceiptIDs", JSONArray(receiptIds[entry.id].orEmpty().map { it.id }))
         })
         if (first.loanId != null && !t.has("loanActivity")) {
-            val funding = loanById.getValue(first.loanId).isLent == first.isExpense
+            val loanRecord = loanById.getValue(first.loanId)
+            val payRecord = loanPaymentsByTx[id]
+            val funding = payRecord == null && loanRecord.isLent == first.isExpense
             t.put("loanID", first.loanId).put("loanActivity", if (funding) "funding" else "payment")
-                .put("loanPrincipalAmount", money(accounts.getValue(first.accountId).currency, first.amountMinor))
-            if (funding) t.put("loanFundingMethod", "cashMovement") else t.put("loanPaymentID", first.id)
+                .put("loanPrincipalAmount", money(loanRecord.currency, payRecord?.amountMinor ?: if (funding) loanRecord.principalMinor else first.amountMinor))
+            if (funding) t.put("loanFundingMethod", loanRecord.fundingMode)
+            else t.put("loanPaymentID", payRecord?.id ?: first.id)
         }
         if (legs.size == 1 && !first.isTransfer) t.put("categoryID", first.categoryId)
         t.put("kind", if (t.has("kind") && legs.size > 1) t.getString("kind") else kind)
@@ -78,8 +82,19 @@ fun exportSnapshotAsV1Json(snapshot: LedgerSnapshot): String {
             .put("androidTransfer", first.isTransfer)
             .put("attachmentIDs", JSONArray(legs.flatMap { receiptIds[it.id].orEmpty() }.map { it.id }))
     }
+    val exportedIds = grouped.keys.toMutableSet()
     val nonCashFunding = transactions.values.filter {
-        it.optString("loanFundingMethod") == "expensePaidForBorrower" && it.getString("id") !in grouped
+        it.optString("loanFundingMethod") == "expensePaidForBorrower" && it.getString("id") !in exportedIds
+    }.toMutableList()
+    nonCashFunding.forEach { exportedIds.add(it.getString("id")) }
+    snapshot.loans.filter { it.fundingMode == "expensePaidForBorrower" && it.fundingTransactionId != null && it.fundingTransactionId !in exportedIds }.forEach { l ->
+        val txId = l.fundingTransactionId!!
+        val date = if (l.startedAt > 0L) l.startedAt.timestamp() else now
+        nonCashFunding.add(JSONObject().put("id", txId).put("kind", "transfer").put("note", l.note.orEmpty())
+            .put("date", date).put("outflows", JSONArray()).put("inflows", JSONArray())
+            .put("loanID", l.id).put("loanActivity", "funding").put("loanFundingMethod", "expensePaidForBorrower")
+            .put("loanPrincipalAmount", money(l.currency, l.principalMinor)))
+        exportedIds.add(txId)
     }
     data.put("transactions", JSONArray(exported + nonCashFunding))
 
@@ -106,21 +121,39 @@ fun exportSnapshotAsV1Json(snapshot: LedgerSnapshot): String {
     }))
     val loans = data.byId("loans")
     val payments = snapshot.entries.filter { it.loanId != null }.groupBy { it.loanId }
+    val roomPaymentsByLoan = snapshot.loanPayments.groupBy { it.loanId }
     val managed = data.optJSONArray("managedLegacyLoanAccountIDs") ?: JSONArray()
     val managedIds = (0 until managed.length()).map { managed.getString(it) }.filter { it in accounts }.toMutableSet()
     data.put("loans", JSONArray(snapshot.loans.map { l ->
         val loan = loans.record(l.id)
-        val history = loan.rows("payments").toMutableList()
+        val roomPayments = roomPaymentsByLoan[l.id].orEmpty()
+        val history = if (roomPayments.isNotEmpty()) {
+            roomPayments.sortedBy { it.date }.map { p ->
+                JSONObject().put("id", p.id).put("date", p.date.timestamp())
+                    .put("amount", money(l.currency, p.amountMinor))
+                    .apply {
+                        if (p.transactionId != null) put("transactionID", p.transactionId)
+                        if (p.settlementId != null) put("settlementID", p.settlementId)
+                    }
+            }.toMutableList()
+        } else {
+            loan.rows("payments").toMutableList()
+        }
         val existing = history.mapNotNull { if (it.isNull("transactionID")) null else it.getString("transactionID") }.toSet()
         val linked = payments[l.id].orEmpty()
         val funding = linked.singleOrNull { it.isExpense == l.isLent }
         if (funding != null) {
             loan.put("fundingTransactionID", funding.transactionId ?: funding.id)
-                .put("startedAt", funding.createdAt.timestamp()).put("settlementAccountID", funding.accountId)
+                .put("startedAt", if (l.startedAt > 0L) l.startedAt.timestamp() else funding.createdAt.timestamp())
+                .put("settlementAccountID", l.fundingAccountId ?: funding.accountId)
+        } else if (l.fundingTransactionId != null) {
+            loan.put("fundingTransactionID", l.fundingTransactionId)
+                .put("startedAt", if (l.startedAt > 0L) l.startedAt.timestamp() else loan.optString("startedAt", now))
+            if (l.fundingAccountId != null) loan.put("settlementAccountID", l.fundingAccountId)
         } else if (loan.isNull("fundingTransactionID") && loan.optString("legacyAccountID") !in accounts) {
             // Older Android loans began as a balance without a cash movement. Swift models
             // these with a hidden, zero-balance legacy account, never a fabricated debit.
-            val legacyId = UUID.nameUUIDFromBytes("legacy-loan-${l.id}".toByteArray()).toString()
+            val legacyId = l.legacyAccountId ?: UUID.nameUUIDFromBytes("legacy-loan-${l.id}".toByteArray()).toString()
             require(legacyId !in accounts)
             data.getJSONArray("accounts").put(JSONObject().put("id", legacyId).put("name", l.personName)
                 .put("type", "loan").put("currency", l.currency).put("openingBalance", money(l.currency, 0))
@@ -134,6 +167,7 @@ fun exportSnapshotAsV1Json(snapshot: LedgerSnapshot): String {
                 .put("transactionID", transactionId).put("date", entry.createdAt.timestamp())
                 .put("amount", money(l.currency, entry.amountMinor)))
         }
+        if (l.resolvedAt != null) loan.put("resolvedAt", l.resolvedAt.timestamp()) else loan.remove("resolvedAt")
         val historicPaid = if (loan.isNull("fundingTransactionID") && loan.isNull("resolvedAt"))
             l.settledMinor - history.sumOf { it.getJSONObject("amount").getLong("minorUnits") } else 0L
         val opening = if (historicPaid == l.principalMinor) {
@@ -144,7 +178,13 @@ fun exportSnapshotAsV1Json(snapshot: LedgerSnapshot): String {
         loan.put("counterparty", l.personName).put("currency", l.currency)
             .put("direction", if (l.isLent) "lent" else "borrowed")
             .put("startingAmount", money(l.currency, opening))
-            .put("startedAt", loan.optString("startedAt", now)).put("payments", JSONArray(history))
+            .put("startedAt", if (l.startedAt > 0L) l.startedAt.timestamp() else loan.optString("startedAt", now))
+            .put("payments", JSONArray(history))
+        if (l.contactId != null) loan.put("counterpartyContactID", l.contactId) else loan.remove("counterpartyContactID")
+        if (l.hiddenFromPeople) loan.put("hiddenFromPeople", true) else loan.remove("hiddenFromPeople")
+        if (!l.note.isNullOrBlank()) loan.put("description", l.note) else loan.remove("description")
+        if (l.dueDate != null) loan.put("dueDate", l.dueDate.timestamp()) else loan.remove("dueDate")
+        loan
     }))
     data.put("managedLegacyLoanAccountIDs", JSONArray(managedIds.toList()))
     data.put("loanContacts", JSONArray(snapshot.loanContacts.map { JSONObject().put("id", it.id).put("name", it.name) }))
@@ -156,9 +196,10 @@ fun exportSnapshotAsV1Json(snapshot: LedgerSnapshot): String {
     data.put("savingsGoals", JSONArray(snapshot.savingsGoals.map { g ->
         goals.record(g.id).put("name", g.name).put("targetAmount", money(g.currency, g.targetMinor))
             .put("currentAmount", money(g.currency, g.savedMinor))
+            .apply { if (g.targetDate != null) put("targetDate", g.targetDate.timestamp()) else remove("targetDate") }
     }))
 
-    fun draft(t: JSONObject, accountId: String, minor: Long, expense: Boolean, note: String): JSONObject {
+    fun draft(t: JSONObject, accountId: String, minor: Long, expense: Boolean, note: String, categoryId: String?): JSONObject {
         val movement = (t.rows("outflows") + t.rows("inflows")).singleOrNull()
             ?: JSONObject().put("id", UUID.randomUUID().toString())
         val currency = accounts.getValue(accountId).currency
@@ -172,25 +213,28 @@ fun exportSnapshotAsV1Json(snapshot: LedgerSnapshot): String {
             t.remove("changeAdjustment")
             t.remove("exchangeRate")
         }
-        return t.put("note", note).put("kind", kind)
+        movement.put("categoryID", categoryId)
+        return t.put("note", note).put("kind", kind).put("categoryID", categoryId)
             .put("outflows", if (expense) JSONArray().put(movement) else JSONArray())
             .put("inflows", if (expense) JSONArray() else JSONArray().put(movement))
     }
     val schedules = data.byId("scheduledTransactions")
     data.put("scheduledTransactions", JSONArray(snapshot.schedules.map { s ->
-        val t = draft(schedules.record(s.id), s.accountId, s.amountMinor, s.isExpense, s.note)
+        val t = draft(schedules.record(s.id), s.accountId, s.amountMinor, s.isExpense, s.note, s.categoryId)
         val date = LocalDate.of(s.nextYear, s.nextMonth, s.nextDay)
         val previous = if (t.isNull("nextRunDate")) null else
             Instant.parse(t.getString("nextRunDate")).atZone(ZoneId.systemDefault())
         if (previous?.toLocalDate() != date || t.optString("frequency") != s.frequency.lowercase()) {
             val shifted = previous?.with(date)?.toInstant()?.toString() ?: date.timestamp()
-            t.put("nextRunDate", shifted).put("recurrenceDay", s.nextDay).put("monthlyRule", "dayOfMonth")
+            t.put("nextRunDate", shifted)
         }
-        t.put("frequency", s.frequency.lowercase()).put("isEnabled", s.isEnabled)
+        t.put("recurrenceDay", s.monthlyDay ?: s.nextDay)
+            .put("monthlyRule", s.monthlyRule ?: "dayOfMonth")
+            .put("frequency", s.frequency.lowercase()).put("isEnabled", s.isEnabled)
     }))
     val templates = data.byId("templates")
     data.put("templates", JSONArray(snapshot.templates.map {
-        draft(templates.record(it.id), it.accountId, it.amountMinor, it.isExpense, it.note).put("name", it.name)
+        draft(templates.record(it.id), it.accountId, it.amountMinor, it.isExpense, it.note, it.categoryId).put("name", it.name)
     }))
     val attachments = data.byId("attachments")
     data.put("attachments", JSONArray(snapshot.receipts.map { r ->

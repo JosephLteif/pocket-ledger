@@ -18,15 +18,15 @@ class LedgerIntegrationTest {
     val migrations = MigrationTestHelper(instrumentation, LedgerDatabase::class.java)
 
     @Test fun upgradesPreserveExistingRecords() {
-        for (version in 1..5) {
+        for (version in 1..6) {
             val name = "upgrade-test-$version"
             migrations.createDatabase(name, version).apply {
                 execSQL("INSERT INTO LedgerAccount(id,name,currency,openingMinor) VALUES ('a','Cash','USD',10000)")
                 execSQL("INSERT INTO LedgerEntry(id,accountId,amountMinor,isExpense,note,createdAt) VALUES ('e','a',350,1,'Lunch',1)")
                 close()
             }
-            migrations.runMigrationsAndValidate(name, 6, true, MIGRATION_1_2, MIGRATION_2_3,
-                MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).apply {
+            migrations.runMigrationsAndValidate(name, 7, true, MIGRATION_1_2, MIGRATION_2_3,
+                MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).apply {
                 query("SELECT openingMinor - amountMinor FROM LedgerAccount JOIN LedgerEntry ON accountId = LedgerAccount.id").use {
                     assertTrue(it.moveToFirst())
                     assertEquals(9650L, it.getLong(0))

@@ -103,6 +103,7 @@ fun SavingsGoalsScreen(
 ) {
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var contributeTarget by remember { mutableStateOf<SavingsGoalUiItem?>(null) }
+    var deleteTarget by remember { mutableStateOf<SavingsGoalUiItem?>(null) }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         MoreFeatureHeaderRow(
@@ -123,7 +124,7 @@ fun SavingsGoalsScreen(
                     payments = snapshot.entries.filter { it.savingsGoalId == goal.id },
                     balancesHidden = balancesHidden,
                     onContribute = { contributeTarget = goal },
-                    onDelete = { onDelete(goal) },
+                    onDelete = { deleteTarget = goal },
                 )
             }
         }
@@ -147,6 +148,16 @@ fun SavingsGoalsScreen(
                 onContribute(goal, amountMinor, accountId)
                 contributeTarget = null
             },
+        )
+    }
+    deleteTarget?.let { target ->
+        LedgerConfirmDialog(
+            title = "Delete ${target.name}?",
+            body = "Removes this savings goal permanently.",
+            confirmLabel = "Delete",
+            destructive = true,
+            onConfirm = { onDelete(target); deleteTarget = null },
+            onDismiss = { deleteTarget = null },
         )
     }
 }
@@ -185,7 +196,12 @@ private fun SavingsGoalCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text("${item.currency} · $percentLabel", color = barColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (reached) {
+                        Icon(Icons.Filled.Check, contentDescription = null, tint = barColor, modifier = Modifier.size(14.dp))
+                    }
+                    Text("${item.currency} · $percentLabel", color = barColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
             }
             if (payments.isEmpty()) IconButton(onClick = onDelete) {
                 Icon(Icons.Filled.Delete, contentDescription = "Delete savings goal", tint = colors.textSecondary)

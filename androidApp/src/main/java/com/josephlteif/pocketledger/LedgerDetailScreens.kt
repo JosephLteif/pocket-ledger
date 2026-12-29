@@ -56,6 +56,7 @@ fun TransactionsSummaryCard(
     entries: List<LedgerEntry>,
     accountsById: Map<String, LedgerAccount>,
     balancesHidden: Boolean,
+    typeFilter: TxTypeFilter = TxTypeFilter.ALL,
 ) {
     val colors = LocalLedgerColors.current
     val flows = remember(entries, accountsById) {
@@ -70,7 +71,10 @@ fun TransactionsSummaryCard(
             Text("Summary", color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Text("${entries.size} ${if (entries.size == 1) "entry" else "entries"}", color = colors.textSecondary, fontSize = 12.sp)
         }
-        if (flows.isNotEmpty()) {
+        if (typeFilter == TxTypeFilter.TRANSFER) {
+            Spacer(Modifier.height(6.dp))
+            Text("Transfers move money between accounts and are excluded from income/expense totals.", color = colors.textSecondary, fontSize = 12.sp)
+        } else if (flows.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
             flows.entries.forEachIndexed { index, (currency, flow) ->
                 if (index > 0) HorizontalDivider(color = colors.divider)
@@ -78,8 +82,12 @@ fun TransactionsSummaryCard(
                     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(currency, color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("+${formatCurrencyAmount(flow.incomeMinorUnits, currency, balancesHidden)}", color = colors.income, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                            Text("−${formatCurrencyAmount(flow.expenseMinorUnits, currency, balancesHidden)}", color = colors.expense, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            if (typeFilter != TxTypeFilter.EXPENSE) {
+                                TabularAmountText("+${formatCurrencyAmount(flow.incomeMinorUnits, currency, balancesHidden)}", colors.income, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
+                            if (typeFilter != TxTypeFilter.INCOME) {
+                                TabularAmountText("−${formatCurrencyAmount(flow.expenseMinorUnits, currency, balancesHidden)}", colors.expense, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
                         }
                     }
                 }
@@ -504,7 +512,8 @@ fun LedgerCard(content: @Composable () -> Unit) {
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         color = colors.surface,
-        border = BorderStroke(1.dp, colors.divider),
+        shadowElevation = 2.dp,
+        border = BorderStroke(0.75.dp, colors.divider.copy(alpha = 0.7f)),
     ) {
         Column(Modifier.padding(16.dp)) { content() }
     }

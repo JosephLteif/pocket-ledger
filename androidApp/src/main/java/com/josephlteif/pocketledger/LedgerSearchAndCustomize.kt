@@ -214,14 +214,16 @@ enum class TxTypeFilter(val label: String) {
     EXPENSE("Expenses"),
     INCOME("Income"),
     TRANSFER("Transfers"),
+    UNCATEGORIZED("Uncategorized"),
 }
 
 data class TxFilterState(
     val query: String = "",
     val type: TxTypeFilter = TxTypeFilter.ALL,
-    val period: TxPeriodPreset = TxPeriodPreset.ALL_TIME,
+    val period: TxPeriodPreset = TxPeriodPreset.THIS_MONTH,
     val accountId: String? = null,
     val categoryId: String? = null,
+    val needsReceiptOnly: Boolean = false,
 )
 
 fun filterLedgerEntries(
@@ -229,6 +231,7 @@ fun filterLedgerEntries(
     state: TxFilterState,
     accountsById: Map<String, LedgerAccount>,
     categoryNamesById: Map<String, String>,
+    receiptEntryIds: Set<String> = emptySet(),
 ): List<LedgerEntry> {
     val needle = state.query.trim().lowercase()
     val bounds = periodBoundsMillis(state.period)
@@ -237,6 +240,7 @@ fun filterLedgerEntries(
             matchesPeriod(entry.createdAt, bounds) &&
             (state.accountId == null || entry.accountId == state.accountId) &&
             matchesCategory(entry.categoryId, state.categoryId) &&
+            (!state.needsReceiptOnly || (!entry.isTransfer && entry.isExpense && entry.id !in receiptEntryIds)) &&
             matchesEntryQuery(entry, needle, accountsById, categoryNamesById)
     }
 }
@@ -246,6 +250,7 @@ private fun matchesType(entry: LedgerEntry, type: TxTypeFilter): Boolean = when 
     TxTypeFilter.EXPENSE -> !entry.isTransfer && entry.isExpense
     TxTypeFilter.INCOME -> !entry.isTransfer && !entry.isExpense
     TxTypeFilter.TRANSFER -> entry.isTransfer
+    TxTypeFilter.UNCATEGORIZED -> !entry.isTransfer && entry.loanId == null && entry.categoryId.isNullOrBlank()
 }
 
 private fun matchesCategory(entryCategoryId: String?, filterCategoryId: String?): Boolean = when (filterCategoryId) {
@@ -351,6 +356,17 @@ fun TransactionFilterSheet(
                 optionLabel = { it.label },
                 onSelect = { draft = draft.copy(period = it) },
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Needs receipt", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text("Expenses without an attached receipt", color = colors.textSecondary, fontSize = 12.sp)
+                }
+                Switch(checked = draft.needsReceiptOnly, onCheckedChange = { draft = draft.copy(needsReceiptOnly = it) })
+            }
             AccountFilterDropdown(
                 accounts = accounts,
                 selectedAccountId = draft.accountId,

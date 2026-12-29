@@ -374,6 +374,18 @@ private fun BudgetCard(
             val carry = formatCurrencyAmount(item.limitMinor - item.monthlyLimit, item.currency, balancesHidden)
             Text("Limit $limit · Rollover $carry", color = colors.textSecondary, fontSize = 12.sp)
         }
+        if (current) {
+            val today = java.time.LocalDate.now()
+            val elapsed = today.dayOfMonth.coerceAtLeast(1)
+            val totalDays = today.lengthOfMonth()
+            val projected = (item.spentMinor * totalDays) / elapsed
+            val projectedOver = !overBudget && projected > item.limitMinor
+            Text(
+                "Projected ${formatCurrencyAmount(projected, item.currency, balancesHidden)} · ${totalDays - elapsed} days left",
+                color = if (projectedOver) colors.warning else colors.textSecondary,
+                fontSize = 11.sp,
+            )
+        }
         Spacer(Modifier.height(8.dp))
         LinearProgressIndicator(
             progress = { progress },
@@ -438,10 +450,10 @@ private fun AddBudgetDialog(
                 }
                 if (editing == null) {
                     CurrencyChipRow(selected = currency, onSelect = { currency = it })
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Roll over unused funds", Modifier.weight(1f))
-                        Switch(checked = rollover, onCheckedChange = { rollover = it })
-                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Roll over unused funds", Modifier.weight(1f))
+                    Switch(checked = rollover, onCheckedChange = { rollover = it })
                 }
                 OutlinedTextField(
                     value = limitText,

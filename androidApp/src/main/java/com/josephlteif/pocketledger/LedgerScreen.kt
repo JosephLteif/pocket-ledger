@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.AccountBox
@@ -115,6 +116,7 @@ fun LedgerScreen(
     onUpdateHomeWidgets: (List<HomeWidget>) -> Unit,
     loanActions: LoanActions,
     onImportBackupJson: suspend (String) -> String,
+    onEraseLedger: () -> Unit,
     onUndoDelete: () -> Unit,
     onDismissUndo: () -> Unit,
     onOpenEditor: (Editor) -> Unit,
@@ -283,6 +285,7 @@ fun LedgerScreen(
                     accountsById = accountsById,
                     balancesHidden = balancesHidden,
                     onImportBackupJson = onImportBackupJson,
+                    onEraseLedger = onEraseLedger,
                     onAddCategory = onAddCategory,
                     onToggleCategoryInclude = onToggleCategoryInclude,
                     onDeleteCategory = onDeleteCategory,
@@ -324,6 +327,7 @@ fun LedgerScreen(
                         activeAccounts = activeAccounts,
                         categories = snapshot.categories,
                         entries = entries,
+                        receipts = snapshot.receipts,
                         accountsById = accountsById,
                         balancesHidden = balancesHidden,
                         onOpenEditor = onOpenEditor,
@@ -427,6 +431,20 @@ private fun HomeTab(
         return
     }
     val today = remember { java.time.LocalDate.now() }
+    if (entries.isEmpty() || snapshot.budgets.isEmpty()) {
+        val hasAccount = accounts.isNotEmpty()
+        val hasEntry = entries.isNotEmpty()
+        val hasBudget = snapshot.budgets.isNotEmpty()
+        LedgerCard {
+            Text("First-week checklist", color = LocalLedgerColors.current.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            ChecklistRow("1. Create your first account", hasAccount) { onOpenEditor(Editor(EditorMode.ACCOUNT)) }
+            ChecklistRow("2. Record your first transaction", hasEntry) {
+                activeAccounts.firstOrNull()?.let { onOpenEditor(Editor(EditorMode.EXPENSE, it)) }
+            }
+            ChecklistRow("3. Set a monthly budget", hasBudget, onSeeBudgets)
+        }
+    }
     val uncategorizedCount = remember(entries) { entries.count { !it.isTransfer && it.loanId == null && it.categoryId == null } }
     val dueSchedulesCount = remember(snapshot.schedules, today) { snapshot.schedules.count { it.isDue(today) } }
     val attentionLoansCount = remember(snapshot.loans, today) {
@@ -630,21 +648,37 @@ private fun BudgetPulseHomeCard(
             val spent = budget.spentMinor
             val ratio = if (budget.limitMinor > 0L) (spent.toFloat() / budget.limitMinor.toFloat()).coerceIn(0f, 1f) else 0f
             val over = spent > budget.limitMinor
+            val todayDate = java.time.LocalDate.now()
+            val daysElapsed = todayDate.dayOfMonth.coerceAtLeast(1)
+            val daysInMonth = todayDate.lengthOfMonth()
+            val projected = (spent * daysInMonth) / daysElapsed
+            val projectedOver = !over && projected > budget.limitMinor
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(LedgerCategories.path(budget.categoryId, categoryNodes), color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text(
+                    TabularAmountText(
                         "${formatCurrencyAmount(spent, budget.currency, balancesHidden)} / ${formatCurrencyAmount(budget.limitMinor, budget.currency, balancesHidden)}",
-                        color = if (over) colors.expense else colors.textSecondary,
+                        if (over) colors.expense else colors.textSecondary,
                         fontSize = 12.sp,
                     )
                 }
                 LinearProgressIndicator(
                     progress = { ratio },
                     modifier = Modifier.fillMaxWidth().height(6.dp),
-                    color = if (over) colors.expense else colors.accent,
+                    color = when {
+                        over -> colors.expense
+                        projectedOver -> colors.warning
+                        else -> colors.accent
+                    },
                     trackColor = colors.surfaceElevated,
                 )
+                if (projectedOver) {
+                    Text(
+                        "Projected ${formatCurrencyAmount(projected, budget.currency, balancesHidden)} · ${daysInMonth - daysElapsed}d left",
+                        color = colors.warning,
+                        fontSize = 11.sp,
+                    )
+                }
             }
         }
     }
@@ -669,20 +703,33 @@ private fun UpcomingSchedulesHomeCard(
             Text("Manage", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.height(6.dp))
+        val today = remember { java.time.LocalDate.now() }
         active.forEachIndexed { index, item ->
             if (index > 0) HorizontalDivider(color = colors.divider)
             val acc = accountsById[item.accountId]
             val code = acc?.currency ?: "USD"
+            val itemDate = java.time.LocalDate.of(item.nextYear, item.nextMonth, item.nextDay)
+            val days = java.time.temporal.ChronoUnit.DAYS.between(today, itemDate)
+            val dueBadge = when {
+                days < 0 -> "Overdue"
+                days == 0L -> "Today"
+                days == 1L -> "Tomorrow"
+                days <= 7L -> "In ${days}d"
+                else -> itemDate.format(java.time.format.DateTimeFormatter.ofPattern("MMM d"))
+            }
+            val badgeTint = if (days <= 0L) colors.warning else colors.textSecondary
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(item.note.ifBlank { if (item.isExpense) "Scheduled expense" else "Scheduled income" }, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text("%04d-%02d-%02d · %s".format(item.nextYear, item.nextMonth, item.nextDay, acc?.name ?: code), color = colors.textSecondary, fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(dueBadge, color = badgeTint, fontSize = 12.sp, fontWeight = if (days <= 0L) FontWeight.SemiBold else FontWeight.Normal)
+                        Text("· ${acc?.name ?: code}", color = colors.textSecondary, fontSize = 12.sp)
+                    }
                 }
-                Text(
+                TabularAmountText(
                     (if (item.isExpense) "−" else "+") + formatCurrencyAmount(item.amountMinor, code, balancesHidden),
-                    color = if (item.isExpense) colors.expense else colors.income,
+                    if (item.isExpense) colors.expense else colors.income,
                     fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
                 )
             }
         }
@@ -844,6 +891,7 @@ private fun IncludedBalancesCard(
 ) {
     val colors = LocalLedgerColors.current
     var showAllCurrencies by rememberSaveable { mutableStateOf(false) }
+    var showIncludedInfo by rememberSaveable { mutableStateOf(false) }
     val sharedAccounts = remember(accounts, balances) {
         accounts.map {
             val recorded = balances[it.id] ?: it.openingMinor
@@ -856,6 +904,16 @@ private fun IncludedBalancesCard(
             )
         }
     }
+    val assetGainsByCurrency = remember(accounts, balances) {
+        accounts.filter { !it.isArchived && it.includeInTotals && it.type == "physicalAsset" }
+            .groupBy { it.currency }
+            .mapValues { (_, list) ->
+                list.sumOf { acc ->
+                    val rec = balances[acc.id] ?: acc.openingMinor
+                    physicalAssetValuationMinor(acc, rec) - rec
+                }
+            }
+    }
     val usedCurrencies = remember(accounts) {
         accounts.filter { !it.isArchived && it.includeInTotals && it.type != "loan" }.map { it.currency }.toSet()
     }
@@ -865,19 +923,36 @@ private fun IncludedBalancesCard(
     LedgerCard {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Included balances", color = colors.textSecondary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            if (usedCurrencies.isNotEmpty() && usedCurrencies.size < AllCurrencies.size) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(
-                    onClick = { showAllCurrencies = !showAllCurrencies },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    onClick = { showIncludedInfo = !showIncludedInfo },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                 ) {
-                    Text(if (showAllCurrencies) "Show used" else "Show all", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(if (showIncludedInfo) "Hide info" else "What's included?", color = colors.textSecondary, fontSize = 11.sp)
+                }
+                if (usedCurrencies.isNotEmpty() && usedCurrencies.size < AllCurrencies.size) {
+                    TextButton(
+                        onClick = { showAllCurrencies = !showAllCurrencies },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) {
+                        Text(if (showAllCurrencies) "Show used" else "Show all", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
+        }
+        if (showIncludedInfo) {
+            Text(
+                "Sums active included cash, bank, investment, and valued physical-asset accounts per currency. Loans are tracked separately.",
+                color = colors.textSecondary,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+            )
         }
         Spacer(Modifier.height(6.dp))
         currencies.forEachIndexed { index, code ->
             if (index > 0) HorizontalDivider(color = colors.divider)
             val total = LedgerTotals.availableBalance(sharedAccounts, code)
+            val gain = assetGainsByCurrency[code]
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -887,12 +962,23 @@ private fun IncludedBalancesCard(
                     Text(code, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                     Text(currencyName(code), color = colors.textSecondary, fontSize = 12.sp)
                 }
-                Text(
-                    total?.let { formatCurrencyAmount(it, code, balancesHidden) } ?: "Unavailable",
-                    color = colors.textPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 20.sp,
-                )
+                Column(horizontalAlignment = Alignment.End) {
+                    TabularAmountText(
+                        total?.let { formatCurrencyAmount(it, code, balancesHidden) } ?: "Unavailable",
+                        colors.textPrimary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (gain != null && gain != 0L) {
+                        val prefix = if (gain > 0L) "+" else ""
+                        Text(
+                            if (balancesHidden) "Gain/loss ••••" else "Gain/loss $prefix${formatCurrencyAmount(gain, code)}",
+                            color = if (gain >= 0L) colors.positive else colors.expense,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
             }
         }
     }
@@ -1009,6 +1095,7 @@ private fun TransactionsTab(
     activeAccounts: List<LedgerAccount>,
     categories: List<LedgerCategoryEntity>,
     entries: List<LedgerEntry>,
+    receipts: List<LedgerReceiptEntity>,
     accountsById: Map<String, LedgerAccount>,
     balancesHidden: Boolean,
     onOpenEditor: (Editor) -> Unit,
@@ -1017,14 +1104,16 @@ private fun TransactionsTab(
     var filterState by remember { mutableStateOf(TxFilterState()) }
     var showFilterSheet by remember { mutableStateOf(false) }
     val categoryNamesById = remember(categories) { categories.associate { it.id to it.name } }
-    val filtered = remember(entries, filterState, accountsById, categoryNamesById) {
-        filterLedgerEntries(entries, filterState, accountsById, categoryNamesById)
+    val receiptEntryIds = remember(receipts) { receipts.map { it.entryId }.toSet() }
+    val filtered = remember(entries, filterState, accountsById, categoryNamesById, receiptEntryIds) {
+        filterLedgerEntries(entries, filterState, accountsById, categoryNamesById, receiptEntryIds)
     }
     val activeFilterCount = listOfNotNull(
         filterState.type.takeIf { it != TxTypeFilter.ALL },
-        filterState.period.takeIf { it != TxPeriodPreset.ALL_TIME },
+        filterState.period.takeIf { it != TxPeriodPreset.THIS_MONTH },
         filterState.accountId,
         filterState.categoryId,
+        Unit.takeIf { filterState.needsReceiptOnly },
     ).size
 
     OutlinedTextField(
@@ -1098,6 +1187,7 @@ private fun TransactionsTab(
             entries = filtered,
             accountsById = accountsById,
             balancesHidden = balancesHidden,
+            typeFilter = filterState.type,
         )
         val categoryNodes = remember(categories) {
             categories.associate {
@@ -1318,6 +1408,7 @@ private fun MoreSubscreen(
     accountsById: Map<String, LedgerAccount>,
     balancesHidden: Boolean,
     onImportBackupJson: suspend (String) -> String,
+    onEraseLedger: () -> Unit,
     onAddCategory: (String, String?, Boolean) -> Unit,
     onToggleCategoryInclude: (CategoryUiItem) -> Unit,
     onDeleteCategory: (CategoryUiItem) -> Unit,
@@ -1374,7 +1465,7 @@ private fun MoreSubscreen(
             TemplatesScreen(templateItems, snapshot.accounts.filter { !it.isArchived }, balancesHidden, onAddTemplate, onUseTemplate, onDeleteTemplate)
         }
         MoreDestination.IMPORT_BACKUP -> {
-            ImportBackupScreen(snapshot, onImportBackupJson)
+            ImportBackupScreen(snapshot, onImportBackupJson, onEraseLedger)
         }
         MoreDestination.CATEGORIES -> CategoriesScreen(categoryItems, onAddCategory, onToggleCategoryInclude, onDeleteCategory)
         MoreDestination.BUDGETS -> {
@@ -1488,16 +1579,42 @@ private fun MoreInteractiveSection(
             } else {
                 Modifier.fillMaxWidth().padding(vertical = 10.dp)
             }
-            Row(rowModifier, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(label, color = colors.textPrimary, fontSize = 15.sp)
-                Text(
-                    if (destination != null) "Open" else "Planned",
-                    color = if (destination != null) colors.accent else colors.textSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = if (destination != null) FontWeight.SemiBold else FontWeight.Normal,
-                )
+            Row(rowModifier, horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(label, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                if (destination != null) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                    )
+                } else {
+                    Text("Planned", color = colors.textSecondary, fontSize = 12.sp)
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun ChecklistRow(label: String, done: Boolean, onClick: () -> Unit) {
+    val colors = LocalLedgerColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(enabled = !done, onClick = onClick).padding(vertical = 5.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = if (done) colors.textSecondary else colors.textPrimary,
+            fontSize = 13.sp,
+            fontWeight = if (done) FontWeight.Normal else FontWeight.Medium,
+        )
+        Text(
+            text = if (done) "Done" else "Start",
+            color = if (done) colors.positive else colors.accent,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 

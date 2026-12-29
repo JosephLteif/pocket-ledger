@@ -97,6 +97,12 @@ class LedgerLock(context: Context) {
         edit.putBoolean(BIOMETRICS, pin != null && biometric).commit()
     }.getOrDefault(false)
 
+    fun remainingLockoutSeconds(): Long {
+        val retryAt = prefs.getLong("retry_at", 0L)
+        val remainingMs = retryAt - System.currentTimeMillis()
+        return if (remainingMs > 0L) (remainingMs + 999L) / 1000L else 0L
+    }
+
     fun verify(pin: String): Boolean {
         val now = System.currentTimeMillis()
         if (!isValidPin(pin) || prefs.getLong("retry_at", 0L) > now) return false
@@ -117,13 +123,14 @@ private fun Context.supportsBiometrics() =
     BiometricManager.from(this).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
         BiometricManager.BIOMETRIC_SUCCESS
 
-private const val PIN_LENGTH: Int = 4
+private const val MIN_PIN_LENGTH: Int = 4
+private const val MAX_PIN_LENGTH: Int = 6
 
 private fun sanitizePinInput(raw: String): String =
-    raw.filter { it in '0'..'9' }.take(PIN_LENGTH)
+    raw.filter { it in '0'..'9' }.take(MAX_PIN_LENGTH)
 
 private fun isValidPin(pin: String): Boolean =
-    pin.length == PIN_LENGTH && pin.all { it in '0'..'9' }
+    pin.length in MIN_PIN_LENGTH..MAX_PIN_LENGTH && pin.all { it in '0'..'9' }
 
 @Composable
 fun AppLockOverlay(verify: (String) -> Boolean, onBiometricUnlock: () -> Unit) {
@@ -213,7 +220,7 @@ private fun AppLockOverlayContent(
             textAlign = TextAlign.Center,
         )
         Text(
-            text = "Enter your 4-digit PIN to continue.",
+            text = "Enter your 4–6 digit PIN to continue.",
             color = colors.textSecondary,
             fontSize = 13.sp,
             textAlign = TextAlign.Center,
@@ -251,7 +258,7 @@ fun AppLockSettingsDialog(
             onSetPin(pinInput, biometric)
             dismiss()
         } else {
-            errorMessage = "Enter exactly 4 digits."
+            errorMessage = "Enter 4 to 6 digits."
         }
     }
 
@@ -265,9 +272,9 @@ fun AppLockSettingsDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = if (isEnabled) {
-                        "App Lock is enabled. Enter a new 4-digit PIN to update it, or disable it."
+                        "App Lock is enabled. Enter a new 4–6 digit PIN to update it, or disable it."
                     } else {
-                        "Protect Pocket Ledger on this device with a 4-digit PIN."
+                        "Protect Pocket Ledger on this device with a 4–6 digit PIN."
                     },
                     color = colors.textSecondary,
                     fontSize = 13.sp,
@@ -319,7 +326,7 @@ private fun PinInputField(
         OutlinedTextField(
             value = pin,
             onValueChange = onPinChange,
-            label = { Text("4-digit PIN") },
+            label = { Text("4–6 digit PIN") },
             singleLine = true,
             isError = errorMessage != null,
             visualTransformation = PasswordVisualTransformation(),

@@ -10,6 +10,9 @@ import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -68,11 +71,19 @@ private fun <I> documentLauncher(contract: ActivityResultContract<I, Uri?>, onRe
 }
 
 @Composable
-fun ImportBackupScreen(snapshot: LedgerSnapshot, onImportJson: suspend (String) -> String) {
+fun ImportBackupScreen(
+    snapshot: LedgerSnapshot,
+    onImportJson: suspend (String) -> String,
+    onEraseLedger: () -> Unit = {},
+) {
+    val colors = LocalLedgerColors.current
     val resolver = LocalContext.current.contentResolver
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var pendingRestore by remember { mutableStateOf<Pair<String, LedgerSnapshot>?>(null) }
+    var confirmEraseStep by remember { mutableStateOf(0) }
+
     val save = documentLauncher(CreateDocument("application/json")) { uri ->
         scope.launch {
             busy = true
@@ -95,29 +106,116 @@ fun ImportBackupScreen(snapshot: LedgerSnapshot, onImportJson: suspend (String) 
     val restore = documentLauncher(OpenDocument()) { uri ->
         scope.launch {
             busy = true
-            status = try {
+            try {
                 val json = withContext(Dispatchers.IO) {
                     resolver.readDocument(uri, MAX_BACKUP_BYTES).decodeToString(throwOnInvalidSequence = true)
                 }
-                onImportJson(json)
+                val parsed = withContext(Dispatchers.Default) { parseV1BackupJson(json) }
+                if (parsed == null) {
+                    status = "Invalid or unsupported backup file. No data was changed."
+                } else {
+                    pendingRestore = json to parsed
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                "Could not read this backup. Check its size and format."
+                status = "Could not read this backup. Check its size and format."
             } finally {
                 busy = false
             }
         }
     }
-    LedgerCard {
-        Text("Import & Backup")
-        Text("Includes receipt files. The backup is unencrypted. Choose a private location.")
-        Button(onClick = { save.launch("PocketLedger.json") }, enabled = !busy) { Text("Save backup") }
-        Text("Restore a complete, unprotected v1 backup into an empty ledger. Maximum 12 MiB total, 1.5 MiB each for ledger data and individual receipts.")
-        OutlinedButton(onClick = { restore.launch(arrayOf("*/*")) }, enabled = !busy && snapshot.isEmptyForImport()) {
-            Text("Restore from file")
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp)) {
+        LedgerCard {
+            Text("Pocket Ledger backup", color = colors.textPrimary, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            androidx.compose.foundation.layout.Spacer(Modifier.height(4.dp))
+            Text(
+                "Exports a full iOS-compatible backup bundle including accounts, transactions, budgets, loans, schedules, templates, and receipt files. The file is unencrypted — store it in a private location.",
+                color = colors.textSecondary,
+                fontSize = 13.sp,
+            )
+            androidx.compose.foundation.layout.Spacer(Modifier.height(10.dp))
+            Button(onClick = { save.launch("PocketLedger.pocketledger") }, enabled = !busy) {
+                Text("Save full backup")
+            }
         }
-        if (busy) Text("Working…") else if (status.isNotEmpty()) Text(status)
+        LedgerCard {
+            Text("Restore from backup", color = colors.textPrimary, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            androidx.compose.foundation.layout.Spacer(Modifier.height(4.dp))
+            Text(
+                "Restore a complete v1 backup (.pocketledger or .json) into an empty ledger. Maximum 12 MiB total.",
+                color = colors.textSecondary,
+                fontSize = 13.sp,
+            )
+            androidx.compose.foundation.layout.Spacer(Modifier.height(10.dp))
+            OutlinedButton(onClick = { restore.launch(arrayOf("*/*")) }, enabled = !busy && snapshot.isEmptyForImport()) {
+                Text("Choose backup file")
+            }
+            if (!snapshot.isEmptyForImport()) {
+                androidx.compose.foundation.layout.Spacer(Modifier.height(6.dp))
+                Text("Erase existing ledger data below before restoring a backup.", color = colors.textSecondary, fontSize = 12.sp)
+            }
+        }
+        if (!snapshot.isEmptyForImport()) {
+            LedgerCard {
+                Text("Erase ledger data", color = colors.expense, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                androidx.compose.foundation.layout.Spacer(Modifier.height(4.dp))
+                Text(
+                    "Permanently deletes all accounts, transactions, loans, budgets, and receipts on this device. Save a backup first.",
+                    color = colors.textSecondary,
+                    fontSize = 13.sp,
+                )
+                androidx.compose.foundation.layout.Spacer(Modifier.height(10.dp))
+                OutlinedButton(onClick = { confirmEraseStep = 1 }, enabled = !busy) {
+                    Text("Erase ledger data", color = colors.expense)
+                }
+            }
+        }
+        if (busy) {
+            LedgerCard { Text("Working…", color = colors.textSecondary) }
+        } else if (status.isNotEmpty()) {
+            LedgerCard { Text(status, color = colors.textPrimary, fontSize = 13.sp) }
+        }
+    }
+
+    pendingRestore?.let { (json, preview) ->
+        LedgerConfirmDialog(
+            title = "Restore backup?",
+            body = "Ready to restore ${preview.accounts.size} accounts, ${preview.entries.size} entries, ${preview.loans.size} loans, ${preview.budgets.size} budgets, and ${preview.receipts.size} receipts.",
+            confirmLabel = "Restore",
+            onConfirm = {
+                pendingRestore = null
+                scope.launch {
+                    busy = true
+                    status = onImportJson(json)
+                    busy = false
+                }
+            },
+            onDismiss = { pendingRestore = null },
+        )
+    }
+    if (confirmEraseStep == 1) {
+        LedgerConfirmDialog(
+            title = "Erase all ledger data?",
+            body = "This removes every account, transaction, loan, budget, and receipt stored on this device. Make sure you have saved a backup first.",
+            confirmLabel = "Continue",
+            destructive = true,
+            onConfirm = { confirmEraseStep = 2 },
+            onDismiss = { confirmEraseStep = 0 },
+        )
+    } else if (confirmEraseStep == 2) {
+        LedgerConfirmDialog(
+            title = "Confirm permanent erase",
+            body = "This cannot be undone. Erase the local ledger now?",
+            confirmLabel = "Erase everything",
+            destructive = true,
+            onConfirm = {
+                confirmEraseStep = 0
+                onEraseLedger()
+                status = "Local ledger erased."
+            },
+            onDismiss = { confirmEraseStep = 0 },
+        )
     }
 }
 

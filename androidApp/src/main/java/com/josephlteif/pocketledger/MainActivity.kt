@@ -525,6 +525,15 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun eraseLedgerData() {
+        val current = snapshot ?: return
+        if (busy || isLocked) return
+        val empty = LedgerSnapshot(accounts = emptyList(), entries = emptyList())
+        commit(empty, onSuccess = ::dismissUndo) {
+            database.ledger().clearAllData()
+        }
+    }
+
     fun addCategory(name: String, parentId: String?, includeInTotals: Boolean) {
         val current = snapshot ?: return
         if (busy || name.isBlank()) return
@@ -623,7 +632,14 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         if (existing != null) {
             val limit = LedgerBudgetLimitEntity(existing.id, month, limitMinor)
             val changes = current.budgetLimits.filterNot { it.budgetId == existing.id && it.month == month } + limit
-            commit(current.copy(budgetLimits = changes)) { database.ledger().insert(limit) }
+            val updatedBudget = if (existing.rollover != rollover) existing.copy(rollover = rollover) else existing
+            val nextBudgets = if (updatedBudget !== existing) {
+                current.budgets.map { if (it.id == existing.id) updatedBudget else it }
+            } else current.budgets
+            commit(current.copy(budgets = nextBudgets, budgetLimits = changes)) {
+                if (updatedBudget !== existing) database.ledger().update(updatedBudget)
+                database.ledger().insert(limit)
+            }
         } else {
             if (month != currentMonthKey()) {
                 error = "New budgets start in the current month."
@@ -1160,6 +1176,7 @@ class MainActivity : FragmentActivity() {
                             onUpdateHomeWidgets = model::updateHomeWidgets,
                             loanActions = loanActions,
                             onImportBackupJson = model::importBackupJson,
+                            onEraseLedger = model::eraseLedgerData,
                             onUndoDelete = model::undoDelete,
                             onDismissUndo = model::dismissUndo,
                             onOpenEditor = model::show,

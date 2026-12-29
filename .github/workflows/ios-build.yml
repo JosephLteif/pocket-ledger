@@ -313,27 +313,26 @@ jobs:
             -only-testing:PocketLedgerTests \
             build-for-testing 2>&1 | tee "$RUNNER_TEMP/xcodebuild-tests.log"
 
+      - name: Stop Gradle daemon before booting simulator
+        run: sh ./gradlew --stop || true
+
       - name: Boot the selected iPhone simulator
         timeout-minutes: 10
         run: xcrun simctl bootstatus "$SIMULATOR_ID" -b
 
       - name: Run iPhone integration tests
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           test -n "$SIMULATOR_ID" || { echo "The test simulator was not selected"; exit 1; }
+          XCTESTRUN="$(find "$RUNNER_TEMP/TestDerivedData/Build/Products" -maxdepth 1 -name '*.xctestrun' -print -quit)"
+          test -n "$XCTESTRUN" || { echo "No .xctestrun file found"; exit 1; }
+          echo "Running tests with $XCTESTRUN on simulator $SIMULATOR_ID"
           xcodebuild \
-            -project PocketLedger.xcodeproj \
-            -scheme PocketLedger \
-            -configuration Debug \
-            -sdk iphonesimulator \
+            -xctestrun "$XCTESTRUN" \
             -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
             -parallel-testing-enabled NO \
-            -derivedDataPath "$RUNNER_TEMP/TestDerivedData" \
-            -clonedSourcePackagesDirPath "$HOME/Library/Developer/Xcode/SourcePackages" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 60 \
             test-without-building \
             -only-testing:PocketLedgerTests 2>&1 | tee "$RUNNER_TEMP/xcodebuild-integration-tests.log"

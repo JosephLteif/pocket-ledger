@@ -14,11 +14,13 @@ Keep SwiftUI on iOS and use Jetpack Compose on Android. Share financial rules th
 - [x] Distinguish unavailable storage from a fresh install. Prevent redirection to a second ledger if the shared store fails.
 - [x] Preserve the last good snapshot if a receipt cannot be read. Reject incomplete or duplicate receipt files in recovery snapshots and stop restores on file write failures. Retain explicit missing-file placeholders from older imports.
 - [x] Add isolated tests for storage failures, receipt recovery and reopening a saved ledger.
-- [ ] Run the backup codec tests on the macOS host and `PocketLedgerTests/FinanceStorageTests` on an iOS simulator. Verify that unlocking and relaunching recovers from inaccessible storage without running setup or clearing reminders.
+- [x] Run the backup codec tests on the macOS host (`114` host tests) and `PocketLedgerTests/FinanceStorageTests` (`9` tests) on an iOS simulator.
+- [ ] Verify on a physical iPhone that unlocking and relaunching recovers from inaccessible storage without running setup or clearing reminders.
 - [x] Before rewriting an older ledger payload, save its original bytes and receipts to a separate protected checkpoint. Verify each file by reading it back. Stop both app and Shortcut writes if verification fails.
 - [x] Exercise interrupted checkpoint creation, retry after publication, changed bytes, missing receipts and blocked destinations in portable tests.
 - [x] Check an older Swift model's encoded ledger against the current decoder, checkpoint and encoder.
-- [ ] Run the SwiftData upgrade and rollback tests on Apple hardware or a simulator. Verify device file protection, low disk space, process termination during checkpoint creation and failed restore. Confirm that the original ledger and last-good snapshot remain usable.
+- [x] Run the SwiftData upgrade checkpoint, failed-restore, and rollback tests (`PocketLedgerTests/FinanceStorageTests`) on an iOS simulator and confirm the original ledger and last-good snapshot remain usable.
+- [ ] Verify on a physical iPhone: device file protection, low disk space, and process termination during checkpoint creation.
 - [ ] Run the sandbox rehearsal below using an actual prior build. Record build numbers and results here without private data.
 
 ### Checkpoint behavior and release gates
@@ -52,7 +54,7 @@ Before enabling a production version increase, provide checkpoint retention and 
 
 - [x] Implement checked currency precision changes and movement-based balances in Kotlin. Add debug iOS comparisons after Swift converts each movement into the account currency. Swift remains authoritative.
 - [x] Implement shared KMP domain slices: `LedgerMoney`, `LedgerBalances`, `LedgerTotals`, `LedgerConversion`, `LedgerSummary`, `LedgerCategories`, `LedgerBudgets`, `LedgerLoans`, `LedgerSchedules`, `LedgerSavings`, and `LedgerBackupSchema`. Wire `#if DEBUG && os(iOS)` parity checks across `FinanceModel.swift`, `FinanceValidation.swift`, `LedgerAnalytics.swift`, `LedgerSnapshots.swift`, `LedgerStore.swift`, and `LedgerBackupCodec.swift` while Swift remains authoritative.
-- [x] Capture synthetic Swift reference cases and cross-language parity test suites covering refunds, transfers, adjustments, mixed currencies, historical budgets, nested categories, partial loan settlements, savings goals, recurring dates, and backup schema (`80` Linux Swift host tests + Kotlin JVM tests passing).
+- [x] Capture synthetic Swift reference cases and cross-language parity test suites covering refunds, transfers, adjustments, mixed currencies, historical budgets, nested categories, partial loan settlements, savings goals, recurring dates, and backup schema (`114` macOS / `80` Linux Swift host tests + Kotlin JVM tests passing).
 - [x] Run the new iOS bridge tests on an Apple simulator. Cover changes in precision separately from exchange-rate conversion. Android rejects excess decimal digits while Swift's localized parser rounds them.
 - [x] Compare remaining results in memory against Swift on iOS simulator/device while Swift remains authoritative (including proposed edits before saving once). Keep financial values out of logs.
 

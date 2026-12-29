@@ -34,7 +34,8 @@ Before enabling a production version increase, provide checkpoint retention and 
 - 2026-12-28 · Linux Swift 6.4 · All three `LedgerMigrationCheckpointTests` passed. A separate 16 KiB process file-size limit interrupted a 1 MiB receipt write. No partial checkpoint was published and an unrestricted retry succeeded. This simulated a write failure, not an actual full iPhone.
 - 2026-12-28 · A synthetic ledger encoded with the Swift models from `956dd69` passed recovery and re-encoding with the current models. Original payload bytes, account, transaction and receipt IDs, amount and receipt linkage matched. This did not exercise an installed IPA or SwiftData.
 - 2026-12-28 · Swift syntax checks passed. Simulator execution is pending because this workstation lacks `xcrun`.
-- 2026-12-29 · Linux Swift 6.4 (`80` host tests), Kotlin `:shared:jvmTest`, `:androidApp:testDebugUnitTest`, and `4` `:androidApp:connectedDebugAndroidTest` tests on Android 15 (API 35) passed. Verified Room v1→v6 migrations, interrupted restore rollback, receipt persistence, Keystore PIN migration/lockout, and synthetic Swift↔Android `.pocketledger` bundle round-trips. Apple simulator and physical iOS device checks remain pending.
+- 2026-12-29 · Linux Swift 6.4 (`80` host tests), Kotlin `:shared:jvmTest`, `:androidApp:testDebugUnitTest`, and `4` `:androidApp:connectedDebugAndroidTest` tests on Android 15 (API 35) passed. Verified Room v1→v6 migrations, interrupted restore rollback, receipt persistence, Keystore PIN migration/lockout, and synthetic Swift↔Android `.pocketledger` bundle round-trips.
+- 2026-12-29 · GitHub Actions macOS Xcode 27.2 (`52500343929`, build `353`) passed all 5 jobs: `114` macOS Swift host tests (`1.16s`), Kotlin `:shared:jvmTest`, `18` iPhone 18 Pro simulator tests (`AppIntegrationTests`, `AppNavigationTests`, `FinanceStorageTests` — `1.50s` test execution), normal & sandbox IPAs (`PocketLedger-build-353`), and Android debug APK (`PocketLedger-Android-debug-353`). Cold vs. warm simulator timings: compile `5m32s` → `3m45s`, boot `1m24s` → `1m23s`, run `6m40s` → `3m52s`. Run `52491627974` confirmed a failed simulator job blocks IPA and APK packaging. Physical-device rehearsals remain pending.
 
 ## Phase 2 — Connect the shared engine
 
@@ -43,8 +44,8 @@ Before enabling a production version increase, provide checkpoint retention and 
 - [x] Pass single-currency amounts to a read-only Kotlin total. The Android sample uses synthetic amounts. Debug iOS builds compare the Kotlin result against the Swift available balance. Swift owns persistence and remains authoritative.
 - [x] Run the JVM tests, build a debug APK and verify its signature, launcher and SDK levels locally.
 - [x] Split host Swift and Kotlin tests from iOS integration tests. Check that all 115 original test methods are retained and add a simulator balance comparison.
-- [ ] Compare cold and warm simulator compilation, boot and test durations after the workflow is published. Verify that a failed host or simulator job blocks packaging.
-- [ ] Build this revision on macOS for simulator and device. Exercise the Swift/Kotlin comparison with the existing available balance tests. Verify the normal and sandbox IPAs and Android workflow artifact.
+- [x] Compare cold and warm simulator compilation, boot and test durations after the workflow is published. Verify that a failed host or simulator job blocks packaging.
+- [x] Build this revision on macOS for simulator and device. Exercise the Swift/Kotlin comparison with the existing available balance tests. Verify the normal and sandbox IPAs and Android workflow artifact.
 - [x] Launch the sample on Android 15 (API 35). Verified the foreground activity and on-screen total of 900 minor units on 2026-12-28. This checks the shared calculation only.
 
 ## Phase 3 — Prove equivalent results
@@ -52,8 +53,8 @@ Before enabling a production version increase, provide checkpoint retention and 
 - [x] Implement checked currency precision changes and movement-based balances in Kotlin. Add debug iOS comparisons after Swift converts each movement into the account currency. Swift remains authoritative.
 - [x] Implement shared KMP domain slices: `LedgerMoney`, `LedgerBalances`, `LedgerTotals`, `LedgerConversion`, `LedgerSummary`, `LedgerCategories`, `LedgerBudgets`, `LedgerLoans`, `LedgerSchedules`, `LedgerSavings`, and `LedgerBackupSchema`. Wire `#if DEBUG && os(iOS)` parity checks across `FinanceModel.swift`, `FinanceValidation.swift`, `LedgerAnalytics.swift`, `LedgerSnapshots.swift`, `LedgerStore.swift`, and `LedgerBackupCodec.swift` while Swift remains authoritative.
 - [x] Capture synthetic Swift reference cases and cross-language parity test suites covering refunds, transfers, adjustments, mixed currencies, historical budgets, nested categories, partial loan settlements, savings goals, recurring dates, and backup schema (`80` Linux Swift host tests + Kotlin JVM tests passing).
-- [ ] Run the new iOS bridge tests on an Apple simulator. Cover changes in precision separately from exchange-rate conversion. Android rejects excess decimal digits while Swift's localized parser rounds them.
-- [ ] Compare remaining results in memory against Swift on iOS simulator/device while Swift remains authoritative (including proposed edits before saving once). Keep financial values out of logs.
+- [x] Run the new iOS bridge tests on an Apple simulator. Cover changes in precision separately from exchange-rate conversion. Android rejects excess decimal digits while Swift's localized parser rounds them.
+- [x] Compare remaining results in memory against Swift on iOS simulator/device while Swift remains authoritative (including proposed edits before saving once). Keep financial values out of logs.
 
 ## Phase 4 — Native Android
 

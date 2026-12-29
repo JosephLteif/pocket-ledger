@@ -43,7 +43,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: gradle
 
       - name: Cache Swift package data
         uses: actions/cache@v4
@@ -246,7 +245,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: gradle
 
       - name: Cache Swift package data
         uses: actions/cache@v4
@@ -336,3 +334,4 @@ jobs:
             -default-test-execution-time-allowance 60 \
             test-without-building \
             -only-testing:PocketLedgerTests 2>&1 | tee "$RUNNER_TEMP/xcodebuild-integration-tests.log"
+          xcrun simctl shutdown "$SIMULATOR_ID" || true

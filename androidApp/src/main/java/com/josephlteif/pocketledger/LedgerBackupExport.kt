@@ -21,7 +21,8 @@ internal const val MAX_BACKUP_BYTES = 12 * 1024 * 1024
 fun LedgerSnapshot.isEmptyForImport() = accounts.isEmpty() && categories.isEmpty() && entries.isEmpty() &&
     budgets.isEmpty() && budgetLimits.isEmpty() && budgetHistory.isEmpty() && loans.isEmpty() &&
     loanPayments.isEmpty() && loanContacts.isEmpty() && schedules.isEmpty() && templates.isEmpty() &&
-    savingsGoals.isEmpty() && exchangeRates.isEmpty() && receipts.isEmpty() && archive == null
+    savingsGoals.isEmpty() && exchangeRates.isEmpty() && receipts.isEmpty() && archive == null &&
+    metalPurchases.isEmpty() && metalSales.isEmpty() && metalPrices.isEmpty() && investmentEntries.isEmpty()
 
 /** The caller holds the Room transaction for all rows, including receipt contents. */
 suspend fun LedgerDao.insertBackup(snapshot: LedgerSnapshot) {
@@ -39,11 +40,19 @@ suspend fun LedgerDao.insertBackup(snapshot: LedgerSnapshot) {
     snapshot.schedules.forEach { insert(it) }
     snapshot.templates.forEach { insert(it) }
     snapshot.receipts.forEach { insert(it) }
+    snapshot.metalPurchases.forEach { insert(it) }
+    snapshot.metalSales.forEach { insert(it) }
+    snapshot.metalPrices.forEach { upsert(it) }
+    snapshot.investmentEntries.forEach { insert(it) }
     snapshot.archive?.let { insert(it) }
 }
 
 suspend fun LedgerDao.clearAllData() {
     clearReceipts()
+    clearMetalSales()
+    clearMetalPurchases()
+    clearMetalPrices()
+    clearInvestmentEntries()
     clearLoanPayments()
     clearEntries()
     clearBudgets()
@@ -97,6 +106,10 @@ fun parseV1BackupJson(json: String): LedgerSnapshot? = try {
     val wrapped = root.has("format")
     val data = if (wrapped) root.getJSONObject("data") else root
     val placeholderAccountIds = mutableSetOf<String>()
+    val metalPurchases = mutableListOf<LedgerMetalPurchaseEntity>()
+    val metalSales = mutableListOf<LedgerMetalSaleEntity>()
+    val metalPrices = mutableListOf<LedgerMetalPriceEntity>()
+    val investmentEntries = mutableListOf<LedgerInvestmentEntryEntity>()
     val accounts = data.rows("accounts").indexed().mapNotNull { (id, a) ->
         val currency = a.required("currency")
         require(currency in setOf("USD", "EUR", "LBP"))
@@ -106,16 +119,89 @@ fun parseV1BackupJson(json: String): LedgerSnapshot? = try {
             placeholderAccountIds.add(id)
             return@mapNotNull null
         }
+        val tracking = a.optJSONObject("tracking")
+        if (tracking != null) {
+            tracking.rows("metalPurchases").forEach { p ->
+                val pid = p.id()
+                val txIds = p.optJSONArray("transactionIDs")
+                val fundingTx = if (txIds != null && txIds.length() > 0) txIds.getString(0) else null
+                metalPurchases.add(
+                    LedgerMetalPurchaseEntity(
+                        id = pid,
+                        accountId = id,
+                        metal = p.required("metal"),
+                        description = p.optString("description", ""),
+                        date = Instant.parse(p.required("date")).toEpochMilli(),
+                        enteredAt = if (!p.isNull("enteredAt")) Instant.parse(p.required("enteredAt")).toEpochMilli() else 0L,
+                        quantity = p.get("quantity").toString(),
+                        weightPerItem = p.get("weightPerItem").toString(),
+                        unit = p.required("unit"),
+                        purity = p.get("purity").toString(),
+                        totalCostMinor = p.money("totalCost", currency),
+                        currency = currency,
+                        fundingTxId = fundingTx,
+                    ),
+                )
+                p.rows("sales").forEach { s ->
+                    metalSales.add(
+                        LedgerMetalSaleEntity(
+                            id = s.id(),
+                            purchaseId = pid,
+                            date = Instant.parse(s.required("date")).toEpochMilli(),
+                            enteredAt = if (!s.isNull("enteredAt")) Instant.parse(s.required("enteredAt")).toEpochMilli() else 0L,
+                            weightGrams = s.get("weightGrams").toString(),
+                            proceedsMinor = s.money("proceeds", currency),
+                            costMinor = s.money("cost", currency),
+                            currency = currency,
+                            txIdsJson = (s.optJSONArray("transactionIDs") ?: JSONArray()).toString(),
+                        ),
+                    )
+                }
+            }
+            tracking.rows("metalPricing").forEach { mp ->
+                metalPrices.add(
+                    LedgerMetalPriceEntity(
+                        accountId = id,
+                        metal = mp.required("metal"),
+                        mode = mp.optString("mode", "manual"),
+                        manualPricePerGram = mp.optional("manualPricePerGram"),
+                        asOf = if (!mp.isNull("asOf")) Instant.parse(mp.required("asOf")).toEpochMilli() else null,
+                        autoConsent = mp.optBoolean("automaticPricingConsent"),
+                    ),
+                )
+            }
+            tracking.rows("investmentEntries").forEach { ie ->
+                investmentEntries.add(
+                    LedgerInvestmentEntryEntity(
+                        id = ie.id(),
+                        accountId = id,
+                        date = Instant.parse(ie.required("date")).toEpochMilli(),
+                        enteredAt = if (!ie.isNull("enteredAt")) Instant.parse(ie.required("enteredAt")).toEpochMilli() else 0L,
+                        kind = ie.required("kind"),
+                        amountMinor = ie.money("amount", currency),
+                        currency = currency,
+                        previousUnrealizedMinor = ie.units("previousUnrealizedMinorUnits"),
+                        unrealizedReductionMinor = ie.optional("unrealizedReductionMinorUnits")?.toLong(),
+                        saleCostBasisMinor = if (!ie.isNull("saleCostBasis")) ie.money("saleCostBasis", currency) else null,
+                        saleProceedsMinor = if (!ie.isNull("saleProceeds")) ie.money("saleProceeds", currency) else null,
+                        saleDestAccountId = ie.optional("saleDestinationAccountID"),
+                        txIdsJson = (ie.optJSONArray("transactionIDs") ?: JSONArray()).toString(),
+                    ),
+                )
+            }
+        }
         LedgerAccount(id, a.required("name"), currency,
             if (a.has("openingBalance")) a.money("openingBalance", currency) else a.units("openingMinor"),
             a.optString("type", "cash"), a.optBoolean("includeInTotals", true), a.optBoolean("isArchived"),
             a.optional("metalType"), a.optional("metalUnit"), a.optional("metalQuantity"),
-            a.optional("metalSpotMinor")?.toLong())
+            a.optional("metalSpotMinor")?.toLong(),
+            tracking?.optional("physicalAssetSubtype") ?: a.optional("physicalAssetSubtype"))
     }
     val accountById = accounts.associateBy { it.id }
     val categories = data.rows("categories").indexed().map { (id, c) ->
         LedgerCategoryEntity(id, c.required("name"), c.optional("parentID") ?: c.optional("parentId"),
-            c.optBoolean("includeInTotals", true), c.optBoolean("isArchived"))
+            c.optBoolean("includeInTotals", true), c.optBoolean("isArchived"),
+            c.optString("systemImage", "tag").ifBlank { "tag" })
     }
     val parents = categories.associate { it.id to it.parentId }
     val categoryIds = parents.keys
@@ -311,7 +397,9 @@ fun parseV1BackupJson(json: String): LedgerSnapshot? = try {
         val next = t.date("nextRunDate")
         LedgerScheduleEntity(id, entry.accountId, entry.amountMinor, entry.isExpense, entry.note,
             t.required("frequency").uppercase(), next.year, next.monthValue, next.dayOfMonth, t.getBoolean("isEnabled"),
-            entry.categoryId, recDay, t.optional("monthlyRule"))
+            entry.categoryId, recDay, t.optional("monthlyRule"),
+            if (!t.isNull("lastRunDate")) Instant.parse(t.required("lastRunDate")).toEpochMilli() else null,
+            if (!t.isNull("lastSkippedDate")) Instant.parse(t.required("lastSkippedDate")).toEpochMilli() else null)
     }
     val templates = data.rows("templates").indexed().map { (id, t) ->
         val entry = movements(t).single()
@@ -329,6 +417,8 @@ fun parseV1BackupJson(json: String): LedgerSnapshot? = try {
         loanPayments = loanPayments, exchangeRates = rates, savingsGoals = goals, schedules = schedules,
         templates = templates, loanContacts = contacts, budgetLimits = limits, budgetHistory = history,
         receipts = receipts, archive = archive,
+        metalPurchases = metalPurchases, metalSales = metalSales, metalPrices = metalPrices,
+        investmentEntries = investmentEntries,
     ).also { require(it.balances != null) }
 } catch (_: Exception) {
     null

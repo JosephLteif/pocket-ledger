@@ -155,6 +155,8 @@ fun AccountDetailContent(
     account: LedgerAccount,
     balance: Long,
     entries: List<LedgerEntry>,
+    snapshot: LedgerSnapshot,
+    assetActions: AssetActions,
     hasSameCurrencyPeer: Boolean,
     balancesHidden: Boolean,
     onOpenEditor: (Editor) -> Unit,
@@ -170,16 +172,23 @@ fun AccountDetailContent(
     val outgoing = remember(accountEntries) {
         LedgerTotals.sumMinorUnits(accountEntries.filter { it.isExpense }.map { it.amountMinor })
     }
-    val valued = physicalAssetValuationMinor(account, balance)
-    val tracksMarketValue = account.type == "physicalAsset" && valued != balance
+    val valued = accountEstimatedValueMinor(account, balance, snapshot)
+    val totalGainLoss = accountTotalGainLossMinor(account, balance, snapshot)
+    val isTrackedAsset = account.type == "physicalAsset" || account.type == "investment"
+    val subtitleType = if (account.type == "physicalAsset") {
+        val sub = account.effectivePhysicalSubtype(snapshot).replaceFirstChar { it.uppercase() }
+        "Physical asset · $sub · ${account.currency}"
+    } else {
+        "${accountTypeLabel(account.type)} · ${account.currency}"
+    }
 
     LedgerCard {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
-                Text("${accountTypeLabel(account.type)} · ${account.currency}", color = colors.textSecondary, fontSize = 13.sp)
-                Text(
+                Text(subtitleType, color = colors.textSecondary, fontSize = 13.sp)
+                TabularAmountText(
                     formatCurrencyAmount(valued, account.currency, balancesHidden),
-                    color = colors.textPrimary,
+                    colors.textPrimary,
                     fontSize = 30.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -191,36 +200,28 @@ fun AccountDetailContent(
                 Text("Edit", color = colors.accent, fontWeight = FontWeight.SemiBold)
             }
         }
-        if (tracksMarketValue) {
-            val gain = valued - balance
-            val metalLabel = listOfNotNull(
-                account.metalType?.replaceFirstChar { it.uppercase() },
-                account.metalQuantity?.let { q -> "$q ${if (account.metalUnit == "ounce") "oz" else "g"}" },
-            ).joinToString(" · ")
+        if (isTrackedAsset) {
             Spacer(Modifier.height(10.dp))
             HorizontalDivider(color = colors.divider)
             Spacer(Modifier.height(10.dp))
-            if (metalLabel.isNotBlank()) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Holdings", color = colors.textSecondary, fontSize = 13.sp)
-                    Text(metalLabel, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                }
-                Spacer(Modifier.height(4.dp))
-            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Recorded cost basis", color = colors.textSecondary, fontSize = 13.sp)
-                Text(formatCurrencyAmount(balance, account.currency, balancesHidden), color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text("Recorded balance", color = colors.textSecondary, fontSize = 13.sp)
+                TabularAmountText(formatCurrencyAmount(balance, account.currency, balancesHidden), colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
             Spacer(Modifier.height(4.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Total gain/loss", color = colors.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                val prefix = if (gain > 0) "+" else ""
-                Text(
-                    if (balancesHidden) "••••" else "$prefix${formatCurrencyAmount(gain, account.currency)}",
-                    color = if (gain >= 0) colors.positive else colors.expense,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                if (totalGainLoss == null) {
+                    Text("Not available", color = colors.textSecondary, fontSize = 13.sp)
+                } else {
+                    val prefix = if (totalGainLoss > 0L) "+" else ""
+                    TabularAmountText(
+                        if (balancesHidden) "••••" else "$prefix${formatCurrencyAmount(totalGainLoss, account.currency)}",
+                        if (totalGainLoss >= 0L) colors.positive else colors.expense,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
         if (!account.isArchived) {
@@ -231,9 +232,27 @@ fun AccountDetailContent(
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
             ) {
-                Text(if (tracksMarketValue) "Adjust recorded balance" else "Adjust current balance")
+                Text(if (isTrackedAsset) "Adjust recorded balance" else "Adjust current balance")
             }
         }
+    }
+
+    if (account.type == "physicalAsset") {
+        PhysicalAssetTrackingSection(
+            account = account,
+            recordedBalance = balance,
+            snapshot = snapshot,
+            balancesHidden = balancesHidden,
+            actions = assetActions,
+        )
+    } else if (account.type == "investment") {
+        InvestmentTrackingSection(
+            account = account,
+            recordedBalance = balance,
+            snapshot = snapshot,
+            balancesHidden = balancesHidden,
+            actions = assetActions,
+        )
     }
 
     // Totals scope card (matching iOS totalsScopeCard)

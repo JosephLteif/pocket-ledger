@@ -92,7 +92,7 @@ data class Editor(
 )
 
 internal fun openLedgerDatabase(context: Context) = Room.databaseBuilder(context, LedgerDatabase::class.java, "ledger.db")
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
         .build()
 
 class LedgerModel(application: Application) : AndroidViewModel(application) {
@@ -191,6 +191,10 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
                     archive = dao.archive(),
                     budgetLimits = dao.budgetLimits(),
                     budgetHistory = dao.budgetHistory(),
+                    metalPurchases = dao.metalPurchases(),
+                    metalSales = dao.metalSales(),
+                    metalPrices = dao.metalPrices(),
+                    investmentEntries = dao.investmentEntries(),
                 )
                 if (snapshot?.balances == null) error = "A balance is outside the supported range."
             } catch (e: CancellationException) {
@@ -242,6 +246,7 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
                 metalUnit = request.metalUnit,
                 metalQuantity = request.metalQuantity,
                 metalSpotMinor = request.metalSpotMinor,
+                physicalAssetSubtype = request.physicalAssetSubtype,
             )
             commit(current.copy(accounts = current.accounts + added)) { database.ledger().insert(added) }
         } else {
@@ -255,6 +260,7 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
                 metalUnit = request.metalUnit,
                 metalQuantity = request.metalQuantity,
                 metalSpotMinor = request.metalSpotMinor,
+                physicalAssetSubtype = request.physicalAssetSubtype ?: existing.physicalAssetSubtype,
             )
             val accounts = current.accounts.map { if (it.id == existing.id) updated else it }
             commit(current.copy(accounts = accounts)) { database.ledger().update(updated) }
@@ -448,6 +454,267 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun addMetalPurchase(request: MetalPurchaseRequest) {
+        val current = snapshot ?: return
+        if (busy || request.totalCostMinor <= 0L) return
+        val account = current.accounts.firstOrNull { it.id == request.accountId && it.type == "physicalAsset" } ?: return
+        val now = System.currentTimeMillis()
+        val purchaseId = UUID.randomUUID().toString()
+        val newEntries = mutableListOf<LedgerEntry>()
+        var updatedAccount = account
+        val fundingTxId = if (!request.historical && request.fundingAccountId != null) {
+            val fundingAcc = current.accounts.firstOrNull { it.id == request.fundingAccountId && it.isCashOrBank() && it.currency == account.currency } ?: return
+            val txId = UUID.randomUUID().toString()
+            val label = "Metal purchase: ${request.description.ifBlank { request.metal.replaceFirstChar { it.uppercase() } }}"
+            newEntries.add(LedgerEntry(UUID.randomUUID().toString(), fundingAcc.id, request.totalCostMinor, true, label, request.dateMillis, isTransfer = true, transactionId = txId, assetTradeId = purchaseId))
+            newEntries.add(LedgerEntry(UUID.randomUUID().toString(), account.id, request.totalCostMinor, false, label, request.dateMillis, isTransfer = true, transactionId = txId, assetTradeId = purchaseId))
+            txId
+        } else {
+            updatedAccount = account.copy(openingMinor = account.openingMinor + request.totalCostMinor)
+            null
+        }
+        val purchase = LedgerMetalPurchaseEntity(
+            id = purchaseId,
+            accountId = account.id,
+            metal = request.metal,
+            description = request.description,
+            date = request.dateMillis,
+            enteredAt = now,
+            quantity = request.quantity,
+            weightPerItem = request.weightPerItem,
+            unit = request.unit,
+            purity = request.purityFraction,
+            totalCostMinor = request.totalCostMinor,
+            currency = account.currency,
+            fundingTxId = fundingTxId,
+        )
+        val nextAccounts = if (updatedAccount !== account) current.accounts.map { if (it.id == account.id) updatedAccount else it } else current.accounts
+        commit(
+            current.copy(
+                accounts = nextAccounts,
+                metalPurchases = listOf(purchase) + current.metalPurchases,
+                entries = (newEntries.asReversed() + current.entries).sortedByDescending { it.createdAt },
+            ),
+        ) {
+            if (updatedAccount !== account) database.ledger().update(updatedAccount)
+            database.ledger().insert(purchase)
+            if (newEntries.isNotEmpty()) database.ledger().insertAll(newEntries)
+        }
+    }
+
+    fun recordMetalSale(request: MetalSaleRequest) {
+        val current = snapshot ?: return
+        if (busy || request.proceedsMinor <= 0L) return
+        val account = current.accounts.firstOrNull { it.id == request.accountId && it.type == "physicalAsset" } ?: return
+        val purchase = current.metalPurchases.firstOrNull { it.id == request.purchaseId } ?: return
+        val dest = current.accounts.firstOrNull { it.id == request.destAccountId && it.isCashOrBank() && it.currency == account.currency } ?: return
+        val weight = request.weightGrams.toBigDecimalOrNull()?.takeIf { it.signum() > 0 } ?: return
+        val costMinor = computeMetalSaleCostMinor(purchase, current.metalSales, weight)
+        val gain = request.proceedsMinor - costMinor
+        val now = System.currentTimeMillis()
+        val saleId = UUID.randomUUID().toString()
+        val newEntries = mutableListOf<LedgerEntry>()
+        val txIds = mutableListOf<String>()
+        var nextCategories = current.categories
+        var insertGainCategory: LedgerCategoryEntity? = null
+        if (gain != 0L) {
+            val gainTxId = UUID.randomUUID().toString()
+            txIds.add(gainTxId)
+            val existingCat = current.categories.firstOrNull { it.id.equals(INVESTMENT_GAIN_LOSS_CATEGORY_ID, true) }
+            if (existingCat == null) {
+                insertGainCategory = LedgerCategoryEntity(INVESTMENT_GAIN_LOSS_CATEGORY_ID, "Investment gains and losses", includeInTotals = true, systemImage = "chart.line.uptrend.xyaxis")
+                nextCategories = current.categories + insertGainCategory
+            }
+            newEntries.add(
+                LedgerEntry(
+                    id = gainTxId,
+                    accountId = account.id,
+                    amountMinor = abs(gain),
+                    isExpense = gain < 0L,
+                    note = if (gain > 0L) "Realized metal gain" else "Realized metal loss",
+                    createdAt = request.dateMillis,
+                    isTransfer = false,
+                    categoryId = INVESTMENT_GAIN_LOSS_CATEGORY_ID,
+                    transactionId = gainTxId,
+                    assetTradeId = saleId,
+                ),
+            )
+        }
+        val transferTxId = UUID.randomUUID().toString()
+        txIds.add(transferTxId)
+        val label = "Metal sale · ${purchase.description.ifBlank { purchase.metal.replaceFirstChar { it.uppercase() } }}"
+        newEntries.add(LedgerEntry(UUID.randomUUID().toString(), account.id, request.proceedsMinor, true, label, request.dateMillis, isTransfer = true, transactionId = transferTxId, assetTradeId = saleId))
+        newEntries.add(LedgerEntry(UUID.randomUUID().toString(), dest.id, request.proceedsMinor, false, label, request.dateMillis, isTransfer = true, transactionId = transferTxId, assetTradeId = saleId))
+        val sale = LedgerMetalSaleEntity(
+            id = saleId,
+            purchaseId = purchase.id,
+            date = request.dateMillis,
+            enteredAt = now,
+            weightGrams = weight.stripTrailingZeros().toPlainString(),
+            proceedsMinor = request.proceedsMinor,
+            costMinor = costMinor,
+            currency = account.currency,
+            txIdsJson = org.json.JSONArray(txIds).toString(),
+        )
+        commit(
+            current.copy(
+                categories = nextCategories,
+                metalSales = listOf(sale) + current.metalSales,
+                entries = (newEntries.asReversed() + current.entries).sortedByDescending { it.createdAt },
+            ),
+        ) {
+            if (insertGainCategory != null) database.ledger().insert(insertGainCategory)
+            database.ledger().insert(sale)
+            database.ledger().insertAll(newEntries)
+        }
+    }
+
+    fun updateMetalPrice(accountId: String, metal: String, pricePerGram: String?, asOfMillis: Long) {
+        val current = snapshot ?: return
+        if (busy) return
+        val existing = current.metalPrices.firstOrNull { it.accountId == accountId && it.metal.equals(metal, true) }
+        if (pricePerGram.isNullOrBlank()) {
+            if (existing == null) return
+            commit(current.copy(metalPrices = current.metalPrices.filterNot { it.accountId == accountId && it.metal.equals(metal, true) })) {
+                database.ledger().delete(existing)
+            }
+            return
+        }
+        val next = LedgerMetalPriceEntity(accountId, metal.lowercase(), "manual", pricePerGram, asOfMillis, false)
+        val list = current.metalPrices.filterNot { it.accountId == accountId && it.metal.equals(metal, true) } + next
+        commit(current.copy(metalPrices = list)) { database.ledger().upsert(next) }
+    }
+
+    fun updateInvestmentUnrealized(accountId: String, newUnrealizedMinor: Long, dateMillis: Long) {
+        val current = snapshot ?: return
+        if (busy) return
+        val account = current.accounts.firstOrNull { it.id == accountId } ?: return
+        val prev = currentUnrealizedMinor(accountId, current.investmentEntries)
+        val entry = LedgerInvestmentEntryEntity(
+            id = UUID.randomUUID().toString(),
+            accountId = accountId,
+            date = dateMillis,
+            enteredAt = System.currentTimeMillis(),
+            kind = "valuation",
+            amountMinor = newUnrealizedMinor,
+            currency = account.currency,
+            previousUnrealizedMinor = prev,
+        )
+        commit(current.copy(investmentEntries = current.investmentEntries + entry)) {
+            database.ledger().insert(entry)
+        }
+    }
+
+    fun realizeInvestmentGainLoss(accountId: String, signedAmountMinor: Long, dateMillis: Long) {
+        val current = snapshot ?: return
+        if (busy || signedAmountMinor == 0L) return
+        val account = current.accounts.firstOrNull { it.id == accountId } ?: return
+        val prev = currentUnrealizedMinor(accountId, current.investmentEntries)
+        if (abs(signedAmountMinor) > abs(prev) || (signedAmountMinor > 0L && prev <= 0L) || (signedAmountMinor < 0L && prev >= 0L)) {
+            error = "Realized amount must match the direction and not exceed unrealized gain/loss."
+            return
+        }
+        val txId = UUID.randomUUID().toString()
+        val existingCat = current.categories.firstOrNull { it.id.equals(INVESTMENT_GAIN_LOSS_CATEGORY_ID, true) }
+        val insertCat = if (existingCat == null) {
+            LedgerCategoryEntity(INVESTMENT_GAIN_LOSS_CATEGORY_ID, "Investment gains and losses", includeInTotals = true, systemImage = "chart.line.uptrend.xyaxis")
+        } else null
+        val ledgerEntry = LedgerEntry(
+            id = txId,
+            accountId = account.id,
+            amountMinor = abs(signedAmountMinor),
+            isExpense = signedAmountMinor < 0L,
+            note = if (signedAmountMinor > 0L) "Realized investment gain" else "Realized investment loss",
+            createdAt = dateMillis,
+            isTransfer = false,
+            categoryId = INVESTMENT_GAIN_LOSS_CATEGORY_ID,
+            transactionId = txId,
+        )
+        val invEntry = LedgerInvestmentEntryEntity(
+            id = UUID.randomUUID().toString(),
+            accountId = accountId,
+            date = dateMillis,
+            enteredAt = System.currentTimeMillis(),
+            kind = "realization",
+            amountMinor = signedAmountMinor,
+            currency = account.currency,
+            previousUnrealizedMinor = prev,
+            txIdsJson = org.json.JSONArray(listOf(txId)).toString(),
+        )
+        commit(
+            current.copy(
+                categories = if (insertCat != null) current.categories + insertCat else current.categories,
+                entries = (listOf(ledgerEntry) + current.entries).sortedByDescending { it.createdAt },
+                investmentEntries = current.investmentEntries + invEntry,
+            ),
+        ) {
+            if (insertCat != null) database.ledger().insert(insertCat)
+            database.ledger().insert(ledgerEntry)
+            database.ledger().insert(invEntry)
+        }
+    }
+
+    fun recordOtherAssetSale(request: OtherAssetSaleRequest) {
+        val current = snapshot ?: return
+        if (busy || request.proceedsMinor <= 0L) return
+        val account = current.accounts.firstOrNull { it.id == request.accountId && it.type == "physicalAsset" } ?: return
+        val dest = current.accounts.firstOrNull { it.id == request.destAccountId && it.isCashOrBank() && it.currency == account.currency } ?: return
+        val pct = request.percent.toBigDecimalOrNull()?.takeIf { it.signum() > 0 && it <= BigDecimal(100) } ?: return
+        val balance = current.balances?.get(account.id) ?: account.openingMinor
+        val prevUnrealized = currentUnrealizedMinor(account.id, current.investmentEntries)
+        val isFull = pct.compareTo(BigDecimal(100)) == 0
+        val costBasis = if (isFull) balance else BigDecimal(balance).multiply(pct).divide(BigDecimal(100), 0, java.math.RoundingMode.HALF_UP).longValueExact()
+        val unrealizedReduction = if (isFull) prevUnrealized else BigDecimal(prevUnrealized).multiply(pct).divide(BigDecimal(100), 0, java.math.RoundingMode.HALF_UP).longValueExact()
+        val realizedGain = request.proceedsMinor - costBasis
+        val saleId = UUID.randomUUID().toString()
+        val newEntries = mutableListOf<LedgerEntry>()
+        val txIds = mutableListOf<String>()
+        var insertCat: LedgerCategoryEntity? = null
+        if (realizedGain != 0L) {
+            val gainTxId = UUID.randomUUID().toString()
+            txIds.add(gainTxId)
+            if (current.categories.none { it.id.equals(INVESTMENT_GAIN_LOSS_CATEGORY_ID, true) }) {
+                insertCat = LedgerCategoryEntity(INVESTMENT_GAIN_LOSS_CATEGORY_ID, "Investment gains and losses", includeInTotals = true, systemImage = "chart.line.uptrend.xyaxis")
+            }
+            newEntries.add(
+                LedgerEntry(gainTxId, account.id, abs(realizedGain), realizedGain < 0L,
+                    if (realizedGain > 0L) "Realized asset gain" else "Realized asset loss",
+                    request.dateMillis, false, INVESTMENT_GAIN_LOSS_CATEGORY_ID, gainTxId, assetTradeId = saleId),
+            )
+        }
+        val transferTxId = UUID.randomUUID().toString()
+        txIds.add(transferTxId)
+        val label = "Asset sale · ${account.name}"
+        newEntries.add(LedgerEntry(UUID.randomUUID().toString(), account.id, request.proceedsMinor, true, label, request.dateMillis, true, transactionId = transferTxId, assetTradeId = saleId))
+        newEntries.add(LedgerEntry(UUID.randomUUID().toString(), dest.id, request.proceedsMinor, false, label, request.dateMillis, true, transactionId = transferTxId, assetTradeId = saleId))
+        val invEntry = LedgerInvestmentEntryEntity(
+            id = saleId,
+            accountId = account.id,
+            date = request.dateMillis,
+            enteredAt = System.currentTimeMillis(),
+            kind = "sale",
+            amountMinor = realizedGain,
+            currency = account.currency,
+            previousUnrealizedMinor = prevUnrealized,
+            unrealizedReductionMinor = unrealizedReduction,
+            saleCostBasisMinor = costBasis,
+            saleProceedsMinor = request.proceedsMinor,
+            saleDestAccountId = dest.id,
+            txIdsJson = org.json.JSONArray(txIds).toString(),
+        )
+        commit(
+            current.copy(
+                categories = if (insertCat != null) current.categories + insertCat else current.categories,
+                entries = (newEntries.asReversed() + current.entries).sortedByDescending { it.createdAt },
+                investmentEntries = current.investmentEntries + invEntry,
+            ),
+        ) {
+            if (insertCat != null) database.ledger().insert(insertCat)
+            database.ledger().insertAll(newEntries)
+            database.ledger().insert(invEntry)
+        }
+    }
+
     fun recordAssetTrade(request: AssetTradeRequest) {
         val current = snapshot ?: return
         if (busy) return
@@ -535,10 +802,33 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addCategory(name: String, parentId: String?, includeInTotals: Boolean) {
+        saveCategory(null, name, parentId, includeInTotals, "tag")
+    }
+
+    fun saveCategory(existingId: String?, name: String, parentId: String?, includeInTotals: Boolean, systemImage: String) {
         val current = snapshot ?: return
-        if (busy || name.isBlank()) return
-        val item = LedgerCategoryEntity(UUID.randomUUID().toString(), name.trim(), parentId, includeInTotals, false)
-        commit(current.copy(categories = current.categories + item)) { database.ledger().insert(item) }
+        val trimmed = name.trim()
+        if (busy || trimmed.isEmpty()) return
+        if (existingId != null) {
+            val existing = current.categories.firstOrNull { it.id == existingId } ?: return
+            val updated = existing.copy(name = trimmed, parentId = parentId, includeInTotals = includeInTotals, systemImage = systemImage)
+            commit(current.copy(categories = current.categories.map { if (it.id == existing.id) updated else it })) {
+                database.ledger().update(updated)
+            }
+        } else {
+            val item = LedgerCategoryEntity(UUID.randomUUID().toString(), trimmed, parentId, includeInTotals, false, systemImage)
+            commit(current.copy(categories = current.categories + item)) { database.ledger().insert(item) }
+        }
+    }
+
+    fun setCategoryArchived(category: LedgerCategoryEntity, archived: Boolean) {
+        val current = snapshot ?: return
+        if (busy) return
+        val existing = current.categories.firstOrNull { it.id == category.id } ?: return
+        val updated = existing.copy(isArchived = archived)
+        commit(current.copy(categories = current.categories.map { if (it.id == updated.id) updated else it })) {
+            database.ledger().update(updated)
+        }
     }
 
     fun toggleAccountIncludeInTotals(account: LedgerAccount) {
@@ -1042,6 +1332,75 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleScheduleEntity(schedule: LedgerScheduleEntity) {
+        val current = snapshot ?: return
+        val existing = current.schedules.firstOrNull { it.id == schedule.id } ?: return
+        val updated = existing.copy(isEnabled = !existing.isEnabled)
+        commit(current.copy(schedules = current.schedules.map { if (it.id == updated.id) updated else it })) {
+            database.ledger().update(updated)
+        }
+    }
+
+    fun runScheduleEntity(schedule: LedgerScheduleEntity) {
+        val current = snapshot ?: return
+        val existing = current.schedules.firstOrNull { it.id == schedule.id } ?: return
+        if (busy) return
+        val now = System.currentTimeMillis()
+        val entry = LedgerEntry(
+            UUID.randomUUID().toString(), existing.accountId, existing.amountMinor, existing.isExpense,
+            existing.note.ifBlank { "Scheduled" }, now, categoryId = existing.categoryId,
+        )
+        val freq = RecurrenceFrequency.entries.firstOrNull { it.name == existing.frequency } ?: RecurrenceFrequency.MONTHLY
+        val rule = if (existing.monthlyRule == "lastDayOfMonth") {
+            com.josephlteif.pocketledger.shared.MonthlyRecurrenceRule.LAST_DAY_OF_MONTH
+        } else {
+            com.josephlteif.pocketledger.shared.MonthlyRecurrenceRule.DAY_OF_MONTH
+        }
+        val next = LedgerSchedules.nextDate(
+            CalendarDate(existing.nextYear, existing.nextMonth, existing.nextDay),
+            freq, existing.monthlyDay ?: existing.nextDay, rule,
+        )
+        val updated = if (next == null) existing.copy(isEnabled = false, lastRunDate = now)
+        else existing.copy(nextYear = next.year, nextMonth = next.month, nextDay = next.day, lastRunDate = now)
+        commit(current.copy(
+            entries = (listOf(entry) + current.entries).sortedByDescending { it.createdAt },
+            schedules = current.schedules.map { if (it.id == updated.id) updated else it },
+        )) {
+            database.ledger().insert(entry)
+            database.ledger().update(updated)
+        }
+    }
+
+    fun skipScheduleNext(schedule: LedgerScheduleEntity) {
+        val current = snapshot ?: return
+        val existing = current.schedules.firstOrNull { it.id == schedule.id } ?: return
+        if (busy) return
+        val now = System.currentTimeMillis()
+        val freq = RecurrenceFrequency.entries.firstOrNull { it.name == existing.frequency } ?: RecurrenceFrequency.MONTHLY
+        val rule = if (existing.monthlyRule == "lastDayOfMonth") {
+            com.josephlteif.pocketledger.shared.MonthlyRecurrenceRule.LAST_DAY_OF_MONTH
+        } else {
+            com.josephlteif.pocketledger.shared.MonthlyRecurrenceRule.DAY_OF_MONTH
+        }
+        val next = LedgerSchedules.nextDate(
+            CalendarDate(existing.nextYear, existing.nextMonth, existing.nextDay),
+            freq, existing.monthlyDay ?: existing.nextDay, rule,
+        )
+        val updated = if (next == null) existing.copy(isEnabled = false, lastSkippedDate = now)
+        else existing.copy(nextYear = next.year, nextMonth = next.month, nextDay = next.day, lastSkippedDate = now)
+        commit(current.copy(schedules = current.schedules.map { if (it.id == updated.id) updated else it })) {
+            database.ledger().update(updated)
+        }
+    }
+
+    fun deleteScheduleEntity(schedule: LedgerScheduleEntity) {
+        val current = snapshot ?: return
+        val existing = current.schedules.firstOrNull { it.id == schedule.id } ?: return
+        commit(current.copy(schedules = current.schedules.filterNot { it.id == existing.id })) {
+            database.ledger().delete(existing)
+        }
+    }
+
     fun deleteSchedule(item: ScheduledUiItem) {
         val current = snapshot ?: return
         val existing = current.schedules.firstOrNull { it.id == item.id } ?: return
@@ -1162,6 +1521,14 @@ class MainActivity : FragmentActivity() {
                             onResolvePersonAll = model::resolvePersonLoansWithoutPayment,
                             onDeleteLoan = model::deleteLoan,
                         )
+                        val assetActions = AssetActions(
+                            onAddMetalPurchase = model::addMetalPurchase,
+                            onRecordMetalSale = model::recordMetalSale,
+                            onUpdateMetalPrice = model::updateMetalPrice,
+                            onUpdateInvestmentUnrealized = model::updateInvestmentUnrealized,
+                            onRealizeInvestmentGainLoss = model::realizeInvestmentGainLoss,
+                            onRecordOtherAssetSale = model::recordOtherAssetSale,
+                        )
                         LedgerScreen(
                             snapshot = ledger,
                             balances = ledger.balances,
@@ -1182,8 +1549,11 @@ class MainActivity : FragmentActivity() {
                             onOpenEditor = model::show,
                             onAdjustBalance = model::adjustAccountBalance,
                             onAssetTrade = model::recordAssetTrade,
+                            assetActions = assetActions,
                             onToggleAccountInclude = model::toggleAccountIncludeInTotals,
                             onAddCategory = model::addCategory,
+                            onSaveCategory = model::saveCategory,
+                            onSetCategoryArchived = model::setCategoryArchived,
                             onToggleCategoryInclude = model::toggleCategoryInclude,
                             onDeleteCategory = model::deleteCategory,
                             onAddBudget = model::addBudget,
@@ -1194,9 +1564,10 @@ class MainActivity : FragmentActivity() {
                             onContributeSavingsGoal = model::contributeSavingsGoal,
                             onDeleteSavingsGoal = model::deleteSavingsGoal,
                             onAddSchedule = model::saveSchedule,
-                            onToggleSchedule = model::toggleSchedule,
-                            onRunScheduleNow = model::runScheduleNow,
-                            onDeleteSchedule = model::deleteSchedule,
+                            onToggleSchedule = model::toggleScheduleEntity,
+                            onRunScheduleNow = model::runScheduleEntity,
+                            onSkipScheduleNext = model::skipScheduleNext,
+                            onDeleteSchedule = model::deleteScheduleEntity,
                             onAddTemplate = model::saveTemplate,
                             onUseTemplate = model::useTemplate,
                             onDeleteTemplate = model::deleteTemplate,

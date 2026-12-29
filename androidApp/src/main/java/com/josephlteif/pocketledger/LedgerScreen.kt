@@ -122,8 +122,11 @@ fun LedgerScreen(
     onOpenEditor: (Editor) -> Unit,
     onAdjustBalance: (LedgerAccount, Long, Boolean, String) -> Unit,
     onAssetTrade: (AssetTradeRequest) -> Unit,
+    assetActions: AssetActions,
     onToggleAccountInclude: (LedgerAccount) -> Unit,
     onAddCategory: (String, String?, Boolean) -> Unit,
+    onSaveCategory: (String?, String, String?, Boolean, String) -> Unit,
+    onSetCategoryArchived: (LedgerCategoryEntity, Boolean) -> Unit,
     onToggleCategoryInclude: (CategoryUiItem) -> Unit,
     onDeleteCategory: (CategoryUiItem) -> Unit,
     onAddBudget: (String, String, Long, Int, Boolean) -> Unit,
@@ -134,9 +137,10 @@ fun LedgerScreen(
     onContributeSavingsGoal: (SavingsGoalUiItem, Long, String?) -> Unit,
     onDeleteSavingsGoal: (SavingsGoalUiItem) -> Unit,
     onAddSchedule: (LedgerScheduleEntity) -> Unit,
-    onToggleSchedule: (ScheduledUiItem) -> Unit,
-    onRunScheduleNow: (ScheduledUiItem) -> Unit,
-    onDeleteSchedule: (ScheduledUiItem) -> Unit,
+    onToggleSchedule: (LedgerScheduleEntity) -> Unit,
+    onRunScheduleNow: (LedgerScheduleEntity) -> Unit,
+    onSkipScheduleNext: (LedgerScheduleEntity) -> Unit,
+    onDeleteSchedule: (LedgerScheduleEntity) -> Unit,
     onAddTemplate: (LedgerTemplateEntity) -> Unit,
     onUseTemplate: (TemplateUiItem) -> Unit,
     onDeleteTemplate: (TemplateUiItem) -> Unit,
@@ -264,13 +268,12 @@ fun LedgerScreen(
             when {
                 detailAccount != null -> {
                     val hasPeer = activeAccounts.any { it.id != detailAccount.id }
-                    if (detailAccount.type == "physicalAsset" && !detailAccount.isArchived) {
-                        AssetTradeActions(detailAccount, activeAccounts, balances[detailAccount.id] ?: 0L, onAssetTrade)
-                    }
                     AccountDetailContent(
                         account = detailAccount,
                         balance = balances[detailAccount.id] ?: detailAccount.openingMinor,
                         entries = entries,
+                        snapshot = snapshot,
+                        assetActions = assetActions,
                         hasSameCurrencyPeer = hasPeer,
                         balancesHidden = balancesHidden,
                         onOpenEditor = onOpenEditor,
@@ -287,6 +290,8 @@ fun LedgerScreen(
                     onImportBackupJson = onImportBackupJson,
                     onEraseLedger = onEraseLedger,
                     onAddCategory = onAddCategory,
+                    onSaveCategory = onSaveCategory,
+                    onSetCategoryArchived = onSetCategoryArchived,
                     onToggleCategoryInclude = onToggleCategoryInclude,
                     onDeleteCategory = onDeleteCategory,
                     onAddBudget = onAddBudget,
@@ -300,6 +305,7 @@ fun LedgerScreen(
                     onAddSchedule = onAddSchedule,
                     onToggleSchedule = onToggleSchedule,
                     onRunScheduleNow = onRunScheduleNow,
+                    onSkipScheduleNext = onSkipScheduleNext,
                     onDeleteSchedule = onDeleteSchedule,
                     onAddTemplate = onAddTemplate,
                     onUseTemplate = onUseTemplate,
@@ -333,6 +339,7 @@ fun LedgerScreen(
                         onOpenEditor = onOpenEditor,
                     )
                     LedgerTab.ACCOUNTS -> AccountsTab(
+                        snapshot = snapshot,
                         accounts = accounts,
                         activeAccounts = activeAccounts,
                         balances = balances,
@@ -486,7 +493,7 @@ private fun HomeTab(
     }
     for (widget in enabledWidgets) {
         when (widget) {
-            HomeWidget.BALANCE -> IncludedBalancesCard(accounts = accounts, balances = balances, balancesHidden = balancesHidden)
+            HomeWidget.BALANCE -> IncludedBalancesCard(snapshot = snapshot, accounts = accounts, balances = balances, balancesHidden = balancesHidden)
             HomeWidget.MONTH_SUMMARY -> ThisMonthSummaryCard(
                 entries = remember(entries, snapshot.categories) {
                     val nodes = snapshot.categories.associate {
@@ -885,6 +892,7 @@ private fun LoansHomeCard(
 
 @Composable
 private fun IncludedBalancesCard(
+    snapshot: LedgerSnapshot,
     accounts: List<LedgerAccount>,
     balances: Map<String, Long>,
     balancesHidden: Boolean,
@@ -892,25 +900,25 @@ private fun IncludedBalancesCard(
     val colors = LocalLedgerColors.current
     var showAllCurrencies by rememberSaveable { mutableStateOf(false) }
     var showIncludedInfo by rememberSaveable { mutableStateOf(false) }
-    val sharedAccounts = remember(accounts, balances) {
+    val sharedAccounts = remember(accounts, balances, snapshot) {
         accounts.map {
             val recorded = balances[it.id] ?: it.openingMinor
             AvailableBalanceAccount(
                 currency = it.currency,
-                balanceMinorUnits = physicalAssetValuationMinor(it, recorded),
+                balanceMinorUnits = accountEstimatedValueMinor(it, recorded, snapshot),
                 isLoan = it.type == "loan",
                 includeInTotals = it.includeInTotals,
                 isArchived = it.isArchived,
             )
         }
     }
-    val assetGainsByCurrency = remember(accounts, balances) {
-        accounts.filter { !it.isArchived && it.includeInTotals && it.type == "physicalAsset" }
+    val assetGainsByCurrency = remember(accounts, balances, snapshot) {
+        accounts.filter { !it.isArchived && it.includeInTotals && (it.type == "physicalAsset" || it.type == "investment") }
             .groupBy { it.currency }
             .mapValues { (_, list) ->
                 list.sumOf { acc ->
                     val rec = balances[acc.id] ?: acc.openingMinor
-                    physicalAssetValuationMinor(acc, rec) - rec
+                    accountEstimatedValueMinor(acc, rec, snapshot) - rec
                 }
             }
     }
@@ -1243,6 +1251,7 @@ private fun TransactionsTab(
 
 @Composable
 private fun AccountsTab(
+    snapshot: LedgerSnapshot,
     accounts: List<LedgerAccount>,
     activeAccounts: List<LedgerAccount>,
     balances: Map<String, Long>,
@@ -1284,7 +1293,7 @@ private fun AccountsTab(
                 if (ofType.isEmpty()) continue
                 val byCurrency = ofType.groupBy { it.currency }.mapNotNull { (code, list) ->
                     val sum = LedgerTotals.sumMinorUnits(list.map { acc ->
-                        physicalAssetValuationMinor(acc, balances[acc.id] ?: acc.openingMinor)
+                        accountEstimatedValueMinor(acc, balances[acc.id] ?: acc.openingMinor, snapshot)
                     }) ?: return@mapNotNull null
                     formatCurrencyAmount(sum, code, balancesHidden)
                 }.joinToString(" · ")
@@ -1296,15 +1305,15 @@ private fun AccountsTab(
         }
     }
 
-    IncludedBalancesCard(accounts = accounts, balances = balances, balancesHidden = balancesHidden)
+    IncludedBalancesCard(snapshot = snapshot, accounts = accounts, balances = balances, balancesHidden = balancesHidden)
 
     // Net worth by currency (Assets / Liabilities / Net worth)
-    val netWorthByCurrency = remember(activeAccounts, balances) {
+    val netWorthByCurrency = remember(activeAccounts, balances, snapshot) {
         activeAccounts.groupBy { it.currency }.mapValues { (_, list) ->
             var assets = 0L
             var liabilities = 0L
             list.forEach { acc ->
-                val v = physicalAssetValuationMinor(acc, balances[acc.id] ?: acc.openingMinor)
+                val v = accountEstimatedValueMinor(acc, balances[acc.id] ?: acc.openingMinor, snapshot)
                 if (v >= 0L) assets += v else liabilities += -v
             }
             Triple(assets, liabilities, assets - liabilities)
@@ -1341,11 +1350,12 @@ private fun AccountsTab(
             grouped.forEachIndexed { index, account ->
                 if (index > 0) HorizontalDivider(color = colors.divider)
                 val recorded = balances[account.id] ?: account.openingMinor
-                val valued = physicalAssetValuationMinor(account, recorded)
+                val valued = accountEstimatedValueMinor(account, recorded, snapshot)
+                val gain = accountTotalGainLossMinor(account, recorded, snapshot)
                 val meta = buildList {
                     add(account.currency)
-                    if (account.type == "physicalAsset" && !account.metalType.isNullOrBlank()) {
-                        add("${account.metalType.replaceFirstChar { it.uppercase() }} ${account.metalQuantity.orEmpty()} ${if (account.metalUnit == "ounce") "oz" else "g"}".trim())
+                    if (account.type == "physicalAsset") {
+                        add(account.effectivePhysicalSubtype(snapshot).replaceFirstChar { it.uppercase() })
                     }
                     if (!account.includeInTotals) add("Excluded")
                 }.joinToString(" · ")
@@ -1358,12 +1368,23 @@ private fun AccountsTab(
                         Text(account.name, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         Text(meta, color = colors.textSecondary, fontSize = 12.sp)
                     }
-                    Text(
-                        formatCurrencyAmount(valued, account.currency, balancesHidden),
-                        color = colors.textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Column(horizontalAlignment = Alignment.End) {
+                        TabularAmountText(
+                            formatCurrencyAmount(valued, account.currency, balancesHidden),
+                            colors.textPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (gain != null && (account.type == "physicalAsset" || account.type == "investment")) {
+                            val sign = if (gain > 0L) "+" else ""
+                            Text(
+                                if (balancesHidden) "••••" else "$sign${formatCurrencyAmount(gain, account.currency)}",
+                                color = if (gain >= 0L) colors.positive else colors.expense,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1410,6 +1431,8 @@ private fun MoreSubscreen(
     onImportBackupJson: suspend (String) -> String,
     onEraseLedger: () -> Unit,
     onAddCategory: (String, String?, Boolean) -> Unit,
+    onSaveCategory: (String?, String, String?, Boolean, String) -> Unit,
+    onSetCategoryArchived: (LedgerCategoryEntity, Boolean) -> Unit,
     onToggleCategoryInclude: (CategoryUiItem) -> Unit,
     onDeleteCategory: (CategoryUiItem) -> Unit,
     onAddBudget: (String, String, Long, Int, Boolean) -> Unit,
@@ -1421,9 +1444,10 @@ private fun MoreSubscreen(
     onContributeSavingsGoal: (SavingsGoalUiItem, Long, String?) -> Unit,
     onDeleteSavingsGoal: (SavingsGoalUiItem) -> Unit,
     onAddSchedule: (LedgerScheduleEntity) -> Unit,
-    onToggleSchedule: (ScheduledUiItem) -> Unit,
-    onRunScheduleNow: (ScheduledUiItem) -> Unit,
-    onDeleteSchedule: (ScheduledUiItem) -> Unit,
+    onToggleSchedule: (LedgerScheduleEntity) -> Unit,
+    onRunScheduleNow: (LedgerScheduleEntity) -> Unit,
+    onSkipScheduleNext: (LedgerScheduleEntity) -> Unit,
+    onDeleteSchedule: (LedgerScheduleEntity) -> Unit,
     onAddTemplate: (LedgerTemplateEntity) -> Unit,
     onUseTemplate: (TemplateUiItem) -> Unit,
     onDeleteTemplate: (TemplateUiItem) -> Unit,
@@ -1446,14 +1470,17 @@ private fun MoreSubscreen(
             SavingsGoalsScreen(goalItems, snapshot, balancesHidden, onAddSavingsGoal, onContributeSavingsGoal, onDeleteSavingsGoal)
         }
         MoreDestination.SCHEDULED -> {
-            val scheduleItems = remember(snapshot.schedules, accountsById) {
-                snapshot.schedules.map { s ->
-                    val acc = accountsById[s.accountId]
-                    val dateText = java.time.LocalDate.of(s.nextYear, s.nextMonth, s.nextDay).toString()
-                    ScheduledUiItem(s.id, s.accountId, acc?.name ?: "Account", acc?.currency ?: "USD", s.amountMinor, s.isExpense, s.note, s.frequency, dateText, s.isEnabled)
-                }
-            }
-            ScheduledScreen(scheduleItems, snapshot.accounts.filter { !it.isArchived }, balancesHidden, onAddSchedule, onToggleSchedule, onRunScheduleNow, onDeleteSchedule)
+            ScheduledMainScreen(
+                snapshot = snapshot,
+                accountsById = accountsById,
+                categoryNodes = categoryNodes,
+                balancesHidden = balancesHidden,
+                onSave = onAddSchedule,
+                onToggle = onToggleSchedule,
+                onRunNow = onRunScheduleNow,
+                onSkipNext = onSkipScheduleNext,
+                onDelete = onDeleteSchedule,
+            )
         }
         MoreDestination.TEMPLATES -> {
             val templateItems = remember(snapshot.templates, accountsById) {
@@ -1467,7 +1494,13 @@ private fun MoreSubscreen(
         MoreDestination.IMPORT_BACKUP -> {
             ImportBackupScreen(snapshot, onImportBackupJson, onEraseLedger)
         }
-        MoreDestination.CATEGORIES -> CategoriesScreen(categoryItems, onAddCategory, onToggleCategoryInclude, onDeleteCategory)
+        MoreDestination.CATEGORIES -> CategoriesMainScreen(
+            categories = snapshot.categories,
+            categoryNodes = categoryNodes,
+            onSaveCategory = onSaveCategory,
+            onSetArchived = onSetCategoryArchived,
+            onDeleteCategory = onDeleteCategory,
+        )
         MoreDestination.BUDGETS -> {
             var selected by rememberSaveable { mutableStateOf(YearMonth.now().toString()) }
             val month = YearMonth.parse(selected)
@@ -1497,7 +1530,7 @@ private fun MoreSubscreen(
             val rateItems = remember(snapshot.exchangeRates) {
                 snapshot.exchangeRates.map { ExchangeRateUiItem(it.id, it.baseCurrency, it.quoteCurrency, it.rateText) }
             }
-            ExchangeRatesScreen(rateItems, onSaveExchangeRate, onDeleteExchangeRate)
+            ExchangeRatesMainScreen(rateItems, onSaveExchangeRate, onDeleteExchangeRate)
         }
         MoreDestination.METRICS -> {
             MetricsScreen(snapshot.accounts, snapshot.entries, balances, categoryNodes, balancesHidden)

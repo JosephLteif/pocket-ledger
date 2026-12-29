@@ -22,17 +22,72 @@ fun exportSnapshotAsV1Json(snapshot: LedgerSnapshot): String {
     val data = snapshot.archive?.let { JSONObject(it.json) } ?: JSONObject()
     val accounts = snapshot.accounts.associateBy { it.id }
     val originals = data.byId("accounts")
+    val purchasesByAcc = snapshot.metalPurchases.groupBy { it.accountId }
+    val salesByPurchase = snapshot.metalSales.groupBy { it.purchaseId }
+    val pricesByAcc = snapshot.metalPrices.groupBy { it.accountId }
+    val investByAcc = snapshot.investmentEntries.groupBy { it.accountId }
     data.put("accounts", JSONArray(snapshot.accounts.map { a ->
-        originals.record(a.id).put("name", a.name).put("currency", a.currency).put("type", a.type)
+        val accJson = originals.record(a.id).put("name", a.name).put("currency", a.currency).put("type", a.type)
             .put("openingBalance", money(a.currency, a.openingMinor)).put("includeInTotals", a.includeInTotals)
             .put("isArchived", a.isArchived).put("metalType", a.metalType).put("metalUnit", a.metalUnit)
             .put("metalQuantity", a.metalQuantity).put("metalSpotMinor", a.metalSpotMinor)
+        val pList = purchasesByAcc[a.id].orEmpty()
+        val prList = pricesByAcc[a.id].orEmpty()
+        val iList = investByAcc[a.id].orEmpty()
+        if (a.physicalAssetSubtype != null || pList.isNotEmpty() || prList.isNotEmpty() || iList.isNotEmpty()) {
+            val tracking = accJson.optJSONObject("tracking") ?: JSONObject()
+            if (a.physicalAssetSubtype != null) tracking.put("physicalAssetSubtype", a.physicalAssetSubtype)
+            tracking.put("metalPurchases", JSONArray(pList.map { p ->
+                val sales = salesByPurchase[p.id].orEmpty().map { s ->
+                    JSONObject().put("id", s.id).put("date", s.date.timestamp())
+                        .put("enteredAt", (if (s.enteredAt > 0L) s.enteredAt else s.date).timestamp())
+                        .put("weightGrams", s.weightGrams.toBigDecimal())
+                        .put("proceeds", money(s.currency, s.proceedsMinor))
+                        .put("cost", money(s.currency, s.costMinor))
+                        .put("transactionIDs", JSONArray(s.txIdsJson))
+                }
+                JSONObject().put("id", p.id).put("metal", p.metal).put("description", p.description)
+                    .put("date", p.date.timestamp())
+                    .put("enteredAt", (if (p.enteredAt > 0L) p.enteredAt else p.date).timestamp())
+                    .put("quantity", p.quantity.toBigDecimal())
+                    .put("weightPerItem", p.weightPerItem.toBigDecimal())
+                    .put("unit", p.unit)
+                    .put("purity", p.purity.toBigDecimal())
+                    .put("totalCost", money(p.currency, p.totalCostMinor))
+                    .put("sales", JSONArray(sales))
+                    .put("transactionIDs", if (p.fundingTxId != null) JSONArray().put(p.fundingTxId) else JSONArray())
+            }))
+            tracking.put("metalPricing", JSONArray(prList.map { mp ->
+                JSONObject().put("metal", mp.metal).put("mode", mp.mode)
+                    .apply {
+                        if (mp.manualPricePerGram != null) put("manualPricePerGram", mp.manualPricePerGram.toBigDecimal())
+                        if (mp.asOf != null) put("asOf", mp.asOf.timestamp())
+                        if (mp.autoConsent) put("automaticPricingConsent", true)
+                    }
+            }))
+            tracking.put("investmentEntries", JSONArray(iList.map { ie ->
+                JSONObject().put("id", ie.id).put("date", ie.date.timestamp())
+                    .put("enteredAt", (if (ie.enteredAt > 0L) ie.enteredAt else ie.date).timestamp())
+                    .put("kind", ie.kind)
+                    .put("amount", money(ie.currency, ie.amountMinor))
+                    .put("previousUnrealizedMinorUnits", ie.previousUnrealizedMinor)
+                    .put("transactionIDs", JSONArray(ie.txIdsJson))
+                    .apply {
+                        if (ie.unrealizedReductionMinor != null) put("unrealizedReductionMinorUnits", ie.unrealizedReductionMinor)
+                        if (ie.saleCostBasisMinor != null) put("saleCostBasis", money(ie.currency, ie.saleCostBasisMinor))
+                        if (ie.saleProceedsMinor != null) put("saleProceeds", money(ie.currency, ie.saleProceedsMinor))
+                        if (ie.saleDestAccountId != null) put("saleDestinationAccountID", ie.saleDestAccountId)
+                    }
+            }))
+            accJson.put("tracking", tracking)
+        }
+        accJson
     }))
     val categories = data.byId("categories")
     data.put("categories", JSONArray(snapshot.categories.map { c ->
         val category = categories.record(c.id)
         category.put("name", c.name).put("parentID", c.parentId)
-            .put("systemImage", category.optString("systemImage", "tag"))
+            .put("systemImage", c.systemImage.ifBlank { category.optString("systemImage", "tag") })
             .put("includeInTotals", c.includeInTotals).put("isArchived", c.isArchived)
     }))
 
@@ -231,6 +286,10 @@ fun exportSnapshotAsV1Json(snapshot: LedgerSnapshot): String {
         t.put("recurrenceDay", s.monthlyDay ?: s.nextDay)
             .put("monthlyRule", s.monthlyRule ?: "dayOfMonth")
             .put("frequency", s.frequency.lowercase()).put("isEnabled", s.isEnabled)
+            .apply {
+                if (s.lastRunDate != null) put("lastRunDate", s.lastRunDate.timestamp()) else remove("lastRunDate")
+                if (s.lastSkippedDate != null) put("lastSkippedDate", s.lastSkippedDate.timestamp()) else remove("lastSkippedDate")
+            }
     }))
     val templates = data.byId("templates")
     data.put("templates", JSONArray(snapshot.templates.map {

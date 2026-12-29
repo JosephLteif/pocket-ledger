@@ -71,6 +71,7 @@ data class AccountSaveRequest(
     val metalUnit: String? = null,
     val metalQuantity: String? = null,
     val metalSpotMinor: Long? = null,
+    val physicalAssetSubtype: String? = null,
 )
 
 private data class MetalValuation(
@@ -107,7 +108,10 @@ fun AccountEditorSheet(
     }
     var includeInTotals by rememberSaveable(existing?.id) { mutableStateOf(existing?.includeInTotals ?: true) }
     var isArchived by rememberSaveable(existing?.id) { mutableStateOf(existing?.isArchived ?: false) }
-    var metalType by rememberSaveable(existing?.id, initialMetalType) { mutableStateOf(initialMetalType ?: "gold") }
+    var metalType by rememberSaveable(existing?.id, initialMetalType) { mutableStateOf(initialMetalType ?: existing?.physicalAssetSubtype ?: "gold") }
+    var physicalSubtype by rememberSaveable(existing?.id) {
+        mutableStateOf(existing?.physicalAssetSubtype ?: initialMetalType ?: "gold")
+    }
     var metalUnit by rememberSaveable(existing?.id, initialMetalUnit) { mutableStateOf(initialMetalUnit ?: "gram") }
     var metalQty by rememberSaveable(existing?.id, initialMetalQuantity) { mutableStateOf(initialMetalQuantity.orEmpty()) }
     var metalSpot by rememberSaveable(existing?.id, initialMetalSpotMinor) {
@@ -155,7 +159,7 @@ fun AccountEditorSheet(
                             metalQty = metalQty,
                             separator = separator,
                             spotMinor = valuation.spotMinor,
-                        ),
+                        ).copy(physicalAssetSubtype = if (isPhysicalAsset) physicalSubtype else null),
                     )
                 },
             )
@@ -173,19 +177,30 @@ fun AccountEditorSheet(
                 amountError = amountError,
             )
             if (isPhysicalAsset) {
-                PreciousMetalCard(
-                    currency = currency,
-                    separator = separator,
-                    metalType = metalType,
-                    onMetalTypeChange = { metalType = it },
-                    metalUnit = metalUnit,
-                    onMetalUnitChange = { metalUnit = it },
-                    quantity = metalQty,
-                    onQuantityChange = { metalQty = it },
-                    spotPrice = metalSpot,
-                    onSpotPriceChange = { metalSpot = it },
-                    valuation = valuation,
-                )
+                LedgerCard {
+                    Text("Physical asset type", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        listOf("gold" to "Gold", "silver" to "Silver", "other" to "Other").forEachIndexed { idx, (code, label) ->
+                            SegmentedButton(
+                                selected = physicalSubtype == code,
+                                onClick = {
+                                    physicalSubtype = code
+                                    if (code == "gold" || code == "silver") metalType = code
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(idx, 3),
+                                label = { Text(label, fontSize = 12.sp) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (physicalSubtype == "other") "Track estimated market value and partial % sales on the account screen."
+                        else "Add purchases by weight, purity, and spot price on the account screen.",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                    )
+                }
             }
             AccountSettingsCard(
                 includeInTotals = includeInTotals,

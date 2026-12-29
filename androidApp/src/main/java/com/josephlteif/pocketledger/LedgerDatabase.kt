@@ -31,6 +31,7 @@ data class LedgerAccount(
     val metalUnit: String? = null,
     val metalQuantity: String? = null,
     val metalSpotMinor: Long? = null,
+    val physicalAssetSubtype: String? = null,
 )
 
 @Entity(
@@ -63,6 +64,7 @@ data class LedgerCategoryEntity(
     val parentId: String? = null,
     @ColumnInfo(defaultValue = "1") val includeInTotals: Boolean = true,
     @ColumnInfo(defaultValue = "0") val isArchived: Boolean = false,
+    @ColumnInfo(defaultValue = "tag") val systemImage: String = "tag",
 )
 
 @Entity
@@ -186,6 +188,8 @@ data class LedgerScheduleEntity(
     val categoryId: String? = null,
     val monthlyDay: Int? = null,
     val monthlyRule: String? = null,
+    val lastRunDate: Long? = null,
+    val lastSkippedDate: Long? = null,
 )
 
 @Entity
@@ -203,6 +207,87 @@ data class LedgerTemplateEntity(
 data class LedgerLoanContactEntity(
     @PrimaryKey val id: String,
     val name: String,
+)
+
+@Entity(
+    foreignKeys = [ForeignKey(
+        entity = LedgerAccount::class,
+        parentColumns = ["id"],
+        childColumns = ["accountId"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+    indices = [Index("accountId")],
+)
+data class LedgerMetalPurchaseEntity(
+    @PrimaryKey val id: String,
+    val accountId: String,
+    val metal: String,
+    val description: String,
+    val date: Long,
+    val enteredAt: Long,
+    val quantity: String,
+    val weightPerItem: String,
+    val unit: String,
+    val purity: String,
+    val totalCostMinor: Long,
+    val currency: String,
+    val fundingTxId: String? = null,
+)
+
+@Entity(
+    foreignKeys = [ForeignKey(
+        entity = LedgerMetalPurchaseEntity::class,
+        parentColumns = ["id"],
+        childColumns = ["purchaseId"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+    indices = [Index("purchaseId")],
+)
+data class LedgerMetalSaleEntity(
+    @PrimaryKey val id: String,
+    val purchaseId: String,
+    val date: Long,
+    val enteredAt: Long,
+    val weightGrams: String,
+    val proceedsMinor: Long,
+    val costMinor: Long,
+    val currency: String,
+    val txIdsJson: String = "[]",
+)
+
+@Entity(primaryKeys = ["accountId", "metal"])
+data class LedgerMetalPriceEntity(
+    val accountId: String,
+    val metal: String,
+    val mode: String = "manual",
+    val manualPricePerGram: String? = null,
+    val asOf: Long? = null,
+    @ColumnInfo(defaultValue = "0") val autoConsent: Boolean = false,
+)
+
+@Entity(
+    foreignKeys = [ForeignKey(
+        entity = LedgerAccount::class,
+        parentColumns = ["id"],
+        childColumns = ["accountId"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+    indices = [Index("accountId")],
+)
+data class LedgerInvestmentEntryEntity(
+    @PrimaryKey val id: String,
+    val accountId: String,
+    val date: Long,
+    val enteredAt: Long,
+    val kind: String,
+    val amountMinor: Long,
+    val currency: String,
+    val previousUnrealizedMinor: Long,
+    val unrealizedReductionMinor: Long? = null,
+    val saleCostBasisMinor: Long? = null,
+    val saleProceedsMinor: Long? = null,
+    val saleDestAccountId: String? = null,
+    val txIdsJson: String = "[]",
 )
 
 @Dao
@@ -239,6 +324,18 @@ interface LedgerDao {
 
     @Query("SELECT * FROM LedgerLoanPaymentEntity ORDER BY date DESC, rowid DESC")
     suspend fun loanPayments(): List<LedgerLoanPaymentEntity>
+
+    @Query("SELECT * FROM LedgerMetalPurchaseEntity ORDER BY date DESC, rowid DESC")
+    suspend fun metalPurchases(): List<LedgerMetalPurchaseEntity>
+
+    @Query("SELECT * FROM LedgerMetalSaleEntity ORDER BY date DESC, rowid DESC")
+    suspend fun metalSales(): List<LedgerMetalSaleEntity>
+
+    @Query("SELECT * FROM LedgerMetalPriceEntity")
+    suspend fun metalPrices(): List<LedgerMetalPriceEntity>
+
+    @Query("SELECT * FROM LedgerInvestmentEntryEntity ORDER BY date ASC, enteredAt ASC, rowid ASC")
+    suspend fun investmentEntries(): List<LedgerInvestmentEntryEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertAccountsIgnore(accounts: List<LedgerAccount>)
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertCategoriesIgnore(categories: List<LedgerCategoryEntity>)
@@ -305,6 +402,23 @@ interface LedgerDao {
     @Query("DELETE FROM LedgerLoanPaymentEntity WHERE settlementId = :settlementId")
     suspend fun deleteLoanPaymentsBySettlement(settlementId: String)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insert(purchase: LedgerMetalPurchaseEntity)
+    @Delete suspend fun delete(purchase: LedgerMetalPurchaseEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insert(sale: LedgerMetalSaleEntity)
+    @Delete suspend fun delete(sale: LedgerMetalSaleEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsert(price: LedgerMetalPriceEntity)
+    @Delete suspend fun delete(price: LedgerMetalPriceEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insert(entry: LedgerInvestmentEntryEntity)
+    @Delete suspend fun delete(entry: LedgerInvestmentEntryEntity)
+
+    @Query("DELETE FROM LedgerMetalSaleEntity") suspend fun clearMetalSales()
+    @Query("DELETE FROM LedgerMetalPurchaseEntity") suspend fun clearMetalPurchases()
+    @Query("DELETE FROM LedgerMetalPriceEntity") suspend fun clearMetalPrices()
+    @Query("DELETE FROM LedgerInvestmentEntryEntity") suspend fun clearInvestmentEntries()
+
     @Query("DELETE FROM LedgerAccount") suspend fun clearAccounts()
     @Query("DELETE FROM LedgerCategoryEntity") suspend fun clearCategories()
     @Query("DELETE FROM LedgerEntry") suspend fun clearEntries()
@@ -339,8 +453,12 @@ interface LedgerDao {
         LedgerScheduleEntity::class,
         LedgerTemplateEntity::class,
         LedgerLoanContactEntity::class,
+        LedgerMetalPurchaseEntity::class,
+        LedgerMetalSaleEntity::class,
+        LedgerMetalPriceEntity::class,
+        LedgerInvestmentEntryEntity::class,
     ],
-    version = 7,
+    version = 8,
 )
 abstract class LedgerDatabase : RoomDatabase() {
     abstract fun ledger(): LedgerDao
@@ -507,6 +625,41 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
     }
 }
 
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE LedgerAccount ADD COLUMN physicalAssetSubtype TEXT")
+        db.execSQL("ALTER TABLE LedgerCategoryEntity ADD COLUMN systemImage TEXT NOT NULL DEFAULT 'tag'")
+        db.execSQL("ALTER TABLE LedgerScheduleEntity ADD COLUMN lastRunDate INTEGER")
+        db.execSQL("ALTER TABLE LedgerScheduleEntity ADD COLUMN lastSkippedDate INTEGER")
+        db.execSQL("""CREATE TABLE LedgerMetalPurchaseEntity (
+            id TEXT NOT NULL PRIMARY KEY, accountId TEXT NOT NULL, metal TEXT NOT NULL,
+            description TEXT NOT NULL, date INTEGER NOT NULL, enteredAt INTEGER NOT NULL,
+            quantity TEXT NOT NULL, weightPerItem TEXT NOT NULL, unit TEXT NOT NULL,
+            purity TEXT NOT NULL, totalCostMinor INTEGER NOT NULL, currency TEXT NOT NULL,
+            fundingTxId TEXT,
+            FOREIGN KEY(accountId) REFERENCES LedgerAccount(id) ON DELETE CASCADE)""")
+        db.execSQL("CREATE INDEX index_LedgerMetalPurchaseEntity_accountId ON LedgerMetalPurchaseEntity(accountId)")
+        db.execSQL("""CREATE TABLE LedgerMetalSaleEntity (
+            id TEXT NOT NULL PRIMARY KEY, purchaseId TEXT NOT NULL, date INTEGER NOT NULL,
+            enteredAt INTEGER NOT NULL, weightGrams TEXT NOT NULL, proceedsMinor INTEGER NOT NULL,
+            costMinor INTEGER NOT NULL, currency TEXT NOT NULL, txIdsJson TEXT NOT NULL DEFAULT '[]',
+            FOREIGN KEY(purchaseId) REFERENCES LedgerMetalPurchaseEntity(id) ON DELETE CASCADE)""")
+        db.execSQL("CREATE INDEX index_LedgerMetalSaleEntity_purchaseId ON LedgerMetalSaleEntity(purchaseId)")
+        db.execSQL("""CREATE TABLE LedgerMetalPriceEntity (
+            accountId TEXT NOT NULL, metal TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'manual',
+            manualPricePerGram TEXT, asOf INTEGER, autoConsent INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(accountId, metal))""")
+        db.execSQL("""CREATE TABLE LedgerInvestmentEntryEntity (
+            id TEXT NOT NULL PRIMARY KEY, accountId TEXT NOT NULL, date INTEGER NOT NULL,
+            enteredAt INTEGER NOT NULL, kind TEXT NOT NULL, amountMinor INTEGER NOT NULL,
+            currency TEXT NOT NULL, previousUnrealizedMinor INTEGER NOT NULL,
+            unrealizedReductionMinor INTEGER, saleCostBasisMinor INTEGER,
+            saleProceedsMinor INTEGER, saleDestAccountId TEXT, txIdsJson TEXT NOT NULL DEFAULT '[]',
+            FOREIGN KEY(accountId) REFERENCES LedgerAccount(id) ON DELETE CASCADE)""")
+        db.execSQL("CREATE INDEX index_LedgerInvestmentEntryEntity_accountId ON LedgerInvestmentEntryEntity(accountId)")
+    }
+}
+
 data class LedgerSnapshot(
     val accounts: List<LedgerAccount>,
     val entries: List<LedgerEntry>,
@@ -523,6 +676,10 @@ data class LedgerSnapshot(
     val budgetLimits: List<LedgerBudgetLimitEntity> = emptyList(),
     val receipts: List<LedgerReceiptEntity> = emptyList(),
     val archive: LedgerArchiveEntity? = null,
+    val metalPurchases: List<LedgerMetalPurchaseEntity> = emptyList(),
+    val metalSales: List<LedgerMetalSaleEntity> = emptyList(),
+    val metalPrices: List<LedgerMetalPriceEntity> = emptyList(),
+    val investmentEntries: List<LedgerInvestmentEntryEntity> = emptyList(),
 ) {
     val balances = LedgerBalances.calculate(
         accounts.associate { it.id to it.openingMinor },

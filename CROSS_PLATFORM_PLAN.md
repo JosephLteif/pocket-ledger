@@ -34,6 +34,7 @@ Before enabling a production version increase, provide checkpoint retention and 
 - 2026-12-28 · Linux Swift 6.4 · All three `LedgerMigrationCheckpointTests` passed. A separate 16 KiB process file-size limit interrupted a 1 MiB receipt write. No partial checkpoint was published and an unrestricted retry succeeded. This simulated a write failure, not an actual full iPhone.
 - 2026-12-28 · A synthetic ledger encoded with the Swift models from `956dd69` passed recovery and re-encoding with the current models. Original payload bytes, account, transaction and receipt IDs, amount and receipt linkage matched. This did not exercise an installed IPA or SwiftData.
 - 2026-12-28 · Swift syntax checks passed. Simulator execution is pending because this workstation lacks `xcrun`.
+- 2026-12-29 · Linux Swift 6.4 (`80` host tests), Kotlin `:shared:jvmTest`, `:androidApp:testDebugUnitTest`, and `4` `:androidApp:connectedDebugAndroidTest` tests on Android 15 (API 35) passed. Verified Room v1→v6 migrations, interrupted restore rollback, receipt persistence, Keystore PIN migration/lockout, and synthetic Swift↔Android `.pocketledger` bundle round-trips. Apple simulator and physical iOS device checks remain pending.
 
 ## Phase 2 — Connect the shared engine
 
@@ -48,14 +49,18 @@ Before enabling a production version increase, provide checkpoint retention and 
 
 ## Phase 3 — Prove equivalent results
 
-- [ ] Capture synthetic Swift reference cases covering refunds, transfers, adjustments, mixed currencies, historical budgets, nested categories, partial loan settlements and recurring dates.
-- [ ] Compare results in memory against Swift while Swift remains authoritative. Compare proposed edits before saving once. Keep financial values out of logs.
-- [ ] Move one area at a time through arithmetic, balances, dashboard metrics, budgets, conversions, loans, schedules, editing and finally import/export. Require exact agreement or an explicitly reviewed correction for every difference.
+- [x] Implement checked currency precision changes and movement-based balances in Kotlin. Add debug iOS comparisons after Swift converts each movement into the account currency. Swift remains authoritative.
+- [x] Implement shared KMP domain slices: `LedgerMoney`, `LedgerBalances`, `LedgerTotals`, `LedgerConversion`, `LedgerSummary`, `LedgerCategories`, `LedgerBudgets`, `LedgerLoans`, `LedgerSchedules`, `LedgerSavings`, and `LedgerBackupSchema`. Wire `#if DEBUG && os(iOS)` parity checks across `FinanceModel.swift`, `FinanceValidation.swift`, `LedgerAnalytics.swift`, `LedgerSnapshots.swift`, `LedgerStore.swift`, and `LedgerBackupCodec.swift` while Swift remains authoritative.
+- [x] Capture synthetic Swift reference cases and cross-language parity test suites covering refunds, transfers, adjustments, mixed currencies, historical budgets, nested categories, partial loan settlements, savings goals, recurring dates, and backup schema (`80` Linux Swift host tests + Kotlin JVM tests passing).
+- [ ] Run the new iOS bridge tests on an Apple simulator. Cover changes in precision separately from exchange-rate conversion. Android rejects excess decimal digits while Swift's localized parser rounds them.
+- [ ] Compare remaining results in memory against Swift on iOS simulator/device while Swift remains authoritative (including proposed edits before saving once). Keep financial values out of logs.
 
 ## Phase 4 — Native Android
 
-- [ ] Build accounts, manual entry and balances first. Add dashboard, budgets, loans, metrics, reminders and biometric lock.
-- [ ] Support versioned iOS backups with receipts. Test import on a clean device and compare IDs, balances, histories and receipt bytes. Treat importing as a one-time copy.
+- [x] Start the Compose and Room foundation alongside Phase 3. Verify account creation, income, expense, rejection of excess precision and persistence across relaunch on Android 15. The synthetic USD account retained 112.65 after installing an updated APK.
+- [x] Build iOS-aligned Material 3 UI with 4 tabs, warm parchment & evergreen Light/Dark themes, iOS-style Transaction Editor `ModalBottomSheet`, Room v1→v6 non-destructive migrations, Categories, Budgets (with historical limits, rollover, and completed-month snapshots), Loans (with settlement history and linked transactions), Savings goals, Scheduled transactions, Templates, Exchange rates, Metrics, Receipt attachments, iOS-compatible Import & Backup, and App lock — verified with unit tests and Android 15 emulator integration tests.
+- [x] Add reminder notifications (`WorkManager`) and biometric lock on top of the Android Keystore HMAC-SHA256 PIN lock with rate limiting, automatic `onStop` relock, and `FLAG_SECURE`.
+- [ ] Test versioned iOS backup import with receipts on a clean device against a real iOS export and compare IDs, balances, histories and receipt bytes. Treat importing as a one-time copy. (Synthetic Swift↔Android bundle round-trips pass on Linux Swift and Android 15 emulator.)
 
 ## Phase 5 — Retire duplicate logic
 

@@ -1,4 +1,7 @@
 import Foundation
+#if DEBUG && os(iOS)
+import LedgerShared
+#endif
 
 enum FinanceTransactionValidationError: LocalizedError, Equatable {
     case noMovements
@@ -133,15 +136,41 @@ enum FinanceTransactionValidator {
 
         let currencies = Set(movements.map { $0.money.currency })
         if transaction.kind == .transfer, transaction.loanID == nil {
+            #if DEBUG && os(iOS)
+            let sharedTransfer: SameCurrencyTransferResult? = currencies.count == 1
+                ? LedgerBalances.shared.sameCurrencyTransfer(
+                    outflows: transaction.outflows.map {
+                        TransferLeg(accountId: $0.accountID.uuidString, minorUnits: $0.money.minorUnits)
+                    },
+                    inflows: transaction.inflows.map {
+                        TransferLeg(accountId: $0.accountID.uuidString, minorUnits: $0.money.minorUnits)
+                    },
+                    requireDistinctAccounts: requireDistinctTransferAccounts
+                )
+                : nil
+            #endif
             if requireDistinctTransferAccounts,
                transaction.outflows.count == 1, transaction.inflows.count == 1,
                transaction.outflows[0].accountID == transaction.inflows[0].accountID {
+                #if DEBUG && os(iOS)
+                assert(sharedTransfer == nil || sharedTransfer?.error == .sameTransferAccount,
+                       "Shared transfer validator missed same-account transfer")
+                #endif
                 return .sameTransferAccount
             }
             if currencies.count == 1 {
                 let outflowTotal = transaction.outflows.reduce(Int64.zero) { $0 + $1.money.minorUnits }
                 let inflowTotal = transaction.inflows.reduce(Int64.zero) { $0 + $1.money.minorUnits }
-                guard outflowTotal == inflowTotal else { return .unbalancedTransfer }
+                guard outflowTotal == inflowTotal else {
+                    #if DEBUG && os(iOS)
+                    assert(sharedTransfer?.error == .unbalancedTransfer,
+                           "Shared transfer validator missed unbalanced transfer")
+                    #endif
+                    return .unbalancedTransfer
+                }
+                #if DEBUG && os(iOS)
+                assert(sharedTransfer?.error == nil, "Shared transfer validator rejected valid transfer")
+                #endif
             } else if transaction.exchangeRate == nil {
                 return .missingExchangeRate
             }

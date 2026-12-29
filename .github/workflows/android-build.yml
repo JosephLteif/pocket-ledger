@@ -38,7 +38,7 @@ jobs:
         if: ${{ !inputs.shared_tests_passed }}
         run: sh ./gradlew :shared:jvmTest
       - name: Build Android debug APK
-        run: sh ./gradlew :androidApp:assembleDebug
+        run: sh ./gradlew :androidApp:testDebugUnitTest :androidApp:assembleDebug
       - uses: actions/upload-artifact@v7
         with:
           name: PocketLedger-Android-debug-${{ github.run_number }}

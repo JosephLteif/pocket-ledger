@@ -21,14 +21,14 @@ Read the full [privacy policy](https://josephlteif.github.io/pocket-ledger/priva
 
 ## Platforms
 
-Pocket Ledger targets iOS 26 with SwiftUI. The Android module currently shows a read-only example using the same Kotlin Multiplatform calculation. It has no access to your iOS ledger. See [the cross-platform plan](CROSS_PLATFORM_PLAN.md) for release gates.
+Pocket Ledger targets iOS 26 with SwiftUI and includes a native Android app built with Jetpack Compose and a local Room database (v1→v6 migrations). Android supports accounts, transactions, transfers, receipt attachments, categories, budgets with historical limits and rollover, loans with settlement history, savings goals, scheduled transactions, templates, exchange rates, metrics, iOS-compatible backup/restore, daily due-item reminders, and Keystore PIN + biometric app lock. USD, EUR and LBP balances stay separate. The Android app has no direct access to your iOS ledger. See [the cross-platform plan](CROSS_PLATFORM_PLAN.md) for release gates.
 
 ## Run the shared calculation
 
 Use JDK 21 and the checked-in Gradle wrapper. On Windows, replace `sh ./gradlew` with `.\gradlew.bat`.
 
 - Run `sh ./gradlew :shared:jvmTest` to test signed minor-unit totals and overflow handling.
-- With Android SDK 35 and Build Tools 35.0.0 installed, set `ANDROID_HOME` and run `sh ./gradlew :androidApp:assembleDebug`. The APK is in `androidApp/build/outputs/apk/debug/`. The sample adds 1,250 and −350 minor units and should show 900.
+- With Android SDK 35 and Build Tools 35.0.0 installed, set `ANDROID_HOME` and run `sh ./gradlew :androidApp:assembleDebug`. The APK is in `androidApp/build/outputs/apk/debug/`. To check persistence, start with USD 100, record a 12.35 expense and 25 income, then relaunch and verify USD 112.65.
 - On macOS, run `xcodegen generate --spec project.yml` and build the PocketLedger scheme in Xcode. The app build phase invokes Gradle for the selected device or simulator SDK. Debug builds compare available balances against Kotlin after Swift filters accounts and values assets. Swift remains authoritative.
 
 ## Test without a simulator
@@ -36,20 +36,20 @@ Use JDK 21 and the checked-in Gradle wrapper. On Windows, replace `sh ./gradlew`
 Run **Ledger logic tests** in Actions for the routine checks. Swift runs on macOS and Kotlin runs on Linux in parallel. Neither job boots a simulator or packages an app.
 
 - Run `swift test` on macOS to cover the Swift models, imports, backup codecs, dashboard preferences and checkpoint files. Linux runs the portable subset without Apple's frameworks. Use `--scratch-path` to keep build files outside the repository.
-- Run `sh ./gradlew :shared:jvmTest` for shared arithmetic.
+- Run `sh ./gradlew :shared:jvmTest :androidApp:testDebugUnitTest` for shared financial rules and Android unit tests.
 - Put new host tests in `PocketLedgerTests/`. Reserve `PocketLedgerTests/iOS/` for behavior that needs the app, including SwiftData, registered file types, PDF generation, navigation and the Kotlin framework bridge.
 
-For a tested IPA, enable `run_simulator_tests` in **Build unsigned iOS IPAs**. Both logic jobs run alongside the simulator job. Packaging waits for all three to pass. Leaving the option off preserves the build-only path.
+The combined workflow always runs Swift and Kotlin logic tests before packaging. Enable `run_simulator_tests` to add iPhone integration tests in parallel. Both builds require every requested test job to pass.
 
 The simulator job caches Xcode compilation results by architecture, Xcode version, simulator SDK and project configuration. Xcode checks compilation inputs before reusing each result. Compare the compile step's build timing summary, simulator boot time and test duration separately on cold and warm runs.
 
-## Build an unsigned iOS artifact
+## Build iOS and Android artifacts
 
-The **Build unsigned iOS IPAs** workflow selects Xcode 27.2 on the hosted `xcode-27` macOS runner. XcodeGen creates the project from `project.yml`. The workflow builds without Apple signing credentials and uploads a short-lived IPA artifact.
+The combined workflow builds the unsigned iPhone app with Xcode 27.2 and XcodeGen on macOS and the Android debug APK on Linux.
 
 1. Open the project’s Actions page.
-2. Select **Build unsigned iOS IPAs** and choose **Run workflow**.
-3. Download the artifact from the completed run.
+2. Select **Build unsigned iOS IPAs and Android APK** and choose **Run workflow**.
+3. Download the IPA and APK artifacts from the completed run.
 
 The unsigned artifact is for development and sideloading; it is not an App Store distribution build. Apple signing, App Store metadata, and on-device behavior require separate Apple-side setup and review.
 

@@ -1,0 +1,194 @@
+{
+  "attachments" : [
+    {
+      "data" : "AQIDBA==",
+      "id" : "A1234567-1111-4222-9333-000000000003"
+    }
+  ],
+  "data" : {
+    "accounts" : [
+      {
+        "currency" : "USD",
+        "id" : "A1234567-1111-4222-9333-000000000001",
+        "includeInTotals" : true,
+        "isArchived" : false,
+        "name" : "Cash",
+        "openingBalance" : {
+          "currency" : "USD",
+          "minorUnits" : 10000
+        },
+        "type" : "cash"
+      }
+    ],
+    "attachments" : [
+      {
+        "contentType" : "image\/jpeg",
+        "createdAt" : "2026-06-15T12:30:00Z",
+        "fileName" : "receipt.jpg",
+        "id" : "A1234567-1111-4222-9333-000000000003",
+        "receiptItems" : [
+
+        ],
+        "relativePath" : "receipt.jpg"
+      }
+    ],
+    "attentionState" : {
+      "dismissedIDs" : [
+
+      ]
+    },
+    "budgetHistory" : [
+
+    ],
+    "budgets" : [
+      {
+        "categoryID" : "A1234567-1111-4222-9333-000000000002",
+        "currency" : "USD",
+        "id" : "A1234567-1111-4222-9333-000000000006",
+        "monthlyLimit" : {
+          "currency" : "USD",
+          "minorUnits" : 5000
+        },
+        "rollover" : true,
+        "startedAt" : "2026-06-15T12:30:00Z"
+      }
+    ],
+    "categories" : [
+      {
+        "id" : "A1234567-1111-4222-9333-000000000002",
+        "includeInTotals" : true,
+        "isArchived" : false,
+        "name" : "Food",
+        "systemImage" : "tag"
+      }
+    ],
+    "exchangeRates" : [
+
+    ],
+    "loanContacts" : [
+
+    ],
+    "loans" : [
+      {
+        "counterparty" : "Sam",
+        "currency" : "USD",
+        "direction" : "lent",
+        "fundingTransactionID" : "A1234567-1111-4222-9333-000000000010",
+        "id" : "A1234567-1111-4222-9333-000000000007",
+        "payments" : [
+
+        ],
+        "settlementAccountID" : "A1234567-1111-4222-9333-000000000001",
+        "startedAt" : "2026-06-15T12:30:00Z",
+        "startingAmount" : {
+          "currency" : "USD",
+          "minorUnits" : 2000
+        }
+      }
+    ],
+    "managedLegacyLoanAccountIDs" : [
+
+    ],
+    "metalQuotes" : [
+
+    ],
+    "reconciliations" : [
+
+    ],
+    "savingsGoals" : [
+
+    ],
+    "scheduledTransactions" : [
+      {
+        "categoryID" : "A1234567-1111-4222-9333-000000000002",
+        "frequency" : "monthly",
+        "id" : "A1234567-1111-4222-9333-000000000008",
+        "inflows" : [
+
+        ],
+        "isEnabled" : true,
+        "kind" : "expense",
+        "monthlyRule" : "dayOfMonth",
+        "nextRunDate" : "2026-06-15T12:30:00Z",
+        "note" : "Groceries",
+        "outflows" : [
+          {
+            "accountID" : "A1234567-1111-4222-9333-000000000001",
+            "id" : "A1234567-1111-4222-9333-000000000009",
+            "money" : {
+              "currency" : "USD",
+              "minorUnits" : 350
+            }
+          }
+        ],
+        "recurrenceDay" : 15
+      }
+    ],
+    "templates" : [
+
+    ],
+    "transactions" : [
+      {
+        "attachmentIDs" : [
+          "A1234567-1111-4222-9333-000000000003"
+        ],
+        "categoryID" : "A1234567-1111-4222-9333-000000000002",
+        "date" : "2026-06-15T12:30:00Z",
+        "id" : "A1234567-1111-4222-9333-000000000005",
+        "inflows" : [
+
+        ],
+        "kind" : "expense",
+        "loanFundingAllocations" : [
+
+        ],
+        "note" : "Lunch",
+        "outflows" : [
+          {
+            "accountID" : "A1234567-1111-4222-9333-000000000001",
+            "id" : "A1234567-1111-4222-9333-000000000004",
+            "money" : {
+              "currency" : "USD",
+              "minorUnits" : 1250
+            }
+          }
+        ]
+      },
+      {
+        "attachmentIDs" : [
+
+        ],
+        "date" : "2026-06-15T12:30:00Z",
+        "id" : "A1234567-1111-4222-9333-000000000010",
+        "inflows" : [
+
+        ],
+        "kind" : "transfer",
+        "loanActivity" : "funding",
+        "loanFundingAllocations" : [
+
+        ],
+        "loanFundingMethod" : "cashMovement",
+        "loanID" : "A1234567-1111-4222-9333-000000000007",
+        "loanPrincipalAmount" : {
+          "currency" : "USD",
+          "minorUnits" : 2000
+        },
+        "note" : "Loan to Sam",
+        "outflows" : [
+          {
+            "accountID" : "A1234567-1111-4222-9333-000000000001",
+            "id" : "A1234567-1111-4222-9333-000000000011",
+            "money" : {
+              "currency" : "USD",
+              "minorUnits" : 2000
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "exportedAt" : "2026-12-29T09:15:50Z",
+  "format" : "pocket-ledger-backup-bundle",
+  "version" : 1
+}

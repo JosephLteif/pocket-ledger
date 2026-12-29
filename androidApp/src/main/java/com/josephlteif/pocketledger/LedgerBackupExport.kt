@@ -1,0 +1,280 @@
+package com.josephlteif.pocketledger
+
+import com.josephlteif.pocketledger.shared.ExchangeRateSpec
+import com.josephlteif.pocketledger.shared.LedgerBackupSchema
+import com.josephlteif.pocketledger.shared.LedgerBalances
+import com.josephlteif.pocketledger.shared.LedgerConversion
+import com.josephlteif.pocketledger.shared.TransferLeg
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
+import java.util.Base64
+import java.util.UUID
+
+// Keep individual Room values safely below the SQLite CursorWindow limit.
+const val MAX_RECEIPT_BYTES = 1_572_864
+internal const val MAX_BACKUP_BYTES = 12 * 1024 * 1024
+
+fun LedgerSnapshot.isEmptyForImport() = accounts.isEmpty() && categories.isEmpty() && entries.isEmpty() &&
+    budgets.isEmpty() && budgetLimits.isEmpty() && budgetHistory.isEmpty() && loans.isEmpty() && loanContacts.isEmpty() &&
+    schedules.isEmpty() && templates.isEmpty() && savingsGoals.isEmpty() && exchangeRates.isEmpty() &&
+    receipts.isEmpty() && archive == null
+
+/** The caller holds the Room transaction for all rows, including receipt contents. */
+suspend fun LedgerDao.insertBackup(snapshot: LedgerSnapshot) {
+    snapshot.accounts.forEach { insert(it) }
+    snapshot.categories.forEach { insert(it) }
+    insertAll(snapshot.entries)
+    snapshot.budgets.forEach { insert(it) }
+    snapshot.budgetLimits.forEach { insert(it) }
+    snapshot.budgetHistory.forEach { insert(it) }
+    snapshot.loans.forEach { insert(it) }
+    snapshot.loanContacts.forEach { insert(it) }
+    snapshot.exchangeRates.forEach { upsert(it) }
+    snapshot.savingsGoals.forEach { insert(it) }
+    snapshot.schedules.forEach { insert(it) }
+    snapshot.templates.forEach { insert(it) }
+    snapshot.receipts.forEach { insert(it) }
+    snapshot.archive?.let { insert(it) }
+}
+
+internal fun JSONObject.rows(key: String): List<JSONObject> {
+    if (!has(key)) return emptyList()
+    val array = getJSONArray(key)
+    return List(array.length()) { array.getJSONObject(it) }
+}
+
+private fun JSONObject.optional(key: String) = if (isNull(key)) null else get(key).toString()
+private fun JSONObject.required(key: String) = (get(key) as String).also { require(it.isNotBlank()) }
+private fun JSONObject.id() = required("id").also { require(UUID.fromString(it).toString().equals(it, true)) }
+private fun JSONObject.units(key: String) = get(key).toString().toLong()
+private fun JSONObject.money(key: String, currency: String): Long {
+    val amount = getJSONObject(key)
+    require(amount.required("currency") == currency)
+    return amount.units("minorUnits")
+}
+
+internal fun JSONObject.rate() = ExchangeRateSpec(
+    required("baseCurrency"), required("quoteCurrency"),
+    get("quoteUnitsPerBaseUnit").toString().toBigDecimal().toPlainString(),
+)
+
+private fun JSONObject.date(key: String) = Instant.parse(required(key)).atZone(ZoneId.systemDefault()).toLocalDate()
+private fun LocalDate.monthKey() = year * 100 + monthValue
+private fun JSONObject.monthKey(): Int {
+    val month = YearMonth.of(getInt("year"), getInt("month"))
+    return month.year * 100 + month.monthValue
+}
+
+private fun List<JSONObject>.indexed() = associateBy { it.id() }.also { require(it.size == size) }
+
+fun parseV1BackupJson(json: String): LedgerSnapshot? = try {
+    require(json.toByteArray().size <= MAX_BACKUP_BYTES)
+    require(LedgerBackupSchema.inspectPayloadJson(json).error == null)
+    val root = JSONObject(json)
+    val wrapped = root.has("format")
+    val data = if (wrapped) root.getJSONObject("data") else root
+    val accounts = data.rows("accounts").indexed().mapNotNull { (id, a) ->
+        val currency = a.required("currency")
+        require(currency in setOf("USD", "EUR", "LBP"))
+        if (a.optBoolean("androidLegacyPlaceholder")) {
+            require(a.getBoolean("isArchived") && !a.getBoolean("includeInTotals") &&
+                a.required("type") == "loan" && a.money("openingBalance", currency) == 0L)
+            return@mapNotNull null
+        }
+        LedgerAccount(id, a.required("name"), currency,
+            if (a.has("openingBalance")) a.money("openingBalance", currency) else a.units("openingMinor"),
+            a.optString("type", "cash"), a.optBoolean("includeInTotals", true), a.optBoolean("isArchived"),
+            a.optional("metalType"), a.optional("metalUnit"), a.optional("metalQuantity"),
+            a.optional("metalSpotMinor")?.toLong())
+    }
+    val accountById = accounts.associateBy { it.id }
+    val categories = data.rows("categories").indexed().map { (id, c) ->
+        LedgerCategoryEntity(id, c.required("name"), c.optional("parentID") ?: c.optional("parentId"),
+            c.optBoolean("includeInTotals", true), c.optBoolean("isArchived"))
+    }
+    val parents = categories.associate { it.id to it.parentId }
+    val categoryIds = parents.keys
+    val verified = mutableSetOf<String>()
+    for (category in categories) {
+        var id: String? = category.id
+        val chain = mutableSetOf<String>()
+        while (id != null && id !in verified) {
+            require(chain.add(id))
+            id = parents.getValue(id)
+        }
+        verified.addAll(chain)
+    }
+
+    fun movements(t: JSONObject): List<LedgerEntry> {
+        val txId = t.id()
+        val millis = if (t.has("date")) Instant.parse(t.required("date")).toEpochMilli() else 0L
+        val rate = t.optJSONObject("exchangeRate")?.rate()
+        val kind = t.required("kind")
+        require(kind in listOf("income", "expense", "transfer"))
+        return listOf("outflows", "inflows").flatMap { side ->
+            t.rows(side).map { m ->
+                val account = accountById.getValue(m.required("accountID"))
+                val money = m.getJSONObject("money")
+                val amount = requireNotNull(LedgerConversion.convertMinorUnits(
+                    money.units("minorUnits"), money.required("currency"), account.currency, rate))
+                require(amount > 0)
+                val createdAt = m.optional("androidCreatedAt")?.toLong()?.takeIf { it / 1000 == millis / 1000 } ?: millis
+                LedgerEntry(m.id(), account.id, amount, side == "outflows", m.optional("androidNote") ?: t.optString("note", ""),
+                    createdAt, kind == "transfer" || t.optBoolean("androidTransfer"),
+                    m.optional("categoryID") ?: t.optional("categoryID"), txId,
+                    if (kind == "transfer") t.optional("loanID") else null,
+                    t.optional("savingsGoalId"), t.optional("assetTradeId"))
+            }
+        }
+    }
+
+    val transactions = data.rows("transactions").indexed()
+    val receiptOwners = mutableMapOf<String, String>()
+    val entries = transactions.values.flatMap { t ->
+        if (t.has("accountId")) {
+            listOf(LedgerEntry(t.id(), t.required("accountId"), t.units("amountMinor"), t.getBoolean("isExpense"),
+                t.optString("note", ""), t.units("createdAt"), t.optBoolean("isTransfer"), t.optional("categoryId")))
+        } else {
+            require(t.has("date"))
+            val legs = movements(t)
+            require(legs.isNotEmpty() || t.optional("loanFundingMethod") == "expensePaidForBorrower")
+            when (t.required("kind")) {
+                "expense" -> require(legs.any { it.isExpense })
+                "income" -> require(legs.any { !it.isExpense })
+                "transfer" -> if (t.isNull("loanID")) {
+                    val (outflows, inflows) = legs.partition { it.isExpense }
+                    require(outflows.isNotEmpty() && inflows.isNotEmpty())
+                    if (legs.map { accountById.getValue(it.accountId).currency }.distinct().size == 1) {
+                        require(LedgerBalances.sameCurrencyTransfer(
+                            outflows.map { TransferLeg(it.accountId, it.amountMinor) },
+                            inflows.map { TransferLeg(it.accountId, it.amountMinor) },
+                        ).error == null)
+                    }
+                }
+            }
+            val ids = t.optJSONArray("attachmentIDs") ?: JSONArray()
+            val owners = mutableMapOf<String, String>()
+            (t.rows("outflows") + t.rows("inflows")).forEach { movement ->
+                val linked = movement.optJSONArray("androidReceiptIDs") ?: JSONArray()
+                repeat(linked.length()) { require(owners.put(linked.getString(it), movement.id()) == null) }
+            }
+            repeat(ids.length()) {
+                val id = ids.getString(it)
+                require(receiptOwners.put(id, owners[id] ?: legs.first().id) == null)
+            }
+            legs
+        }
+    }.sortedByDescending { it.createdAt }
+    require(entries.distinctBy { it.id }.size == entries.size)
+    require(entries.all { it.amountMinor > 0 && it.accountId in accountById && (it.categoryId == null || it.categoryId in categoryIds) })
+
+    val metadata = data.rows("attachments").indexed()
+    val files = root.rows("attachments").indexed()
+    require(metadata.keys == files.keys && metadata.keys == receiptOwners.keys)
+    val receipts = files.map { (id, f) ->
+        val bytes = Base64.getDecoder().decode(f.required("data"))
+        require(bytes.size in 1..MAX_RECEIPT_BYTES)
+        val meta = metadata.getValue(id)
+        val name = meta.required("fileName")
+        require(name.length <= 255 && '/' !in name && '\\' !in name)
+        val type = meta.required("contentType")
+        require(type.length <= 255)
+        LedgerReceiptEntity(id, receiptOwners.getValue(id), name, type, bytes)
+    }
+    val limits = mutableListOf<LedgerBudgetLimitEntity>()
+    val budgets = (data.rows("budgets") + data.rows("androidArchivedBudgets")).indexed().map { (id, b) ->
+        val currency = b.required("currency")
+        val category = b.optional("categoryID") ?: b.required("categoryId")
+        require(category in categoryIds || !b.isNull("endMonth"))
+        b.rows("limitChanges").forEach {
+            limits.add(LedgerBudgetLimitEntity(id, it.getJSONObject("month").monthKey(), it.units("minorUnits")))
+        }
+        LedgerBudgetEntity(id, category, currency,
+            if (b.has("monthlyLimit")) b.money("monthlyLimit", currency) else b.units("limitMinor"),
+            b.optBoolean("rollover"), if (!b.isNull("startedAt")) b.date("startedAt").monthKey() else 0,
+            b.optional("endMonth")?.toInt())
+    }
+    require(limits.distinctBy { it.budgetId to it.month }.size == limits.size)
+    require(limits.all { it.limitMinor > 0 } && budgets.all { it.limitMinor > 0 })
+    val history = data.rows("budgetHistory").map { h ->
+        val currency = h.getJSONObject("spent").required("currency")
+        LedgerBudgetMonthEntity(h.required("budgetID"), h.getJSONObject("month").monthKey(),
+            h.getString("categoryPath"), currency, h.money("spent", currency), h.money("allowance", currency),
+            if (h.isNull("monthlyLimit")) null else h.money("monthlyLimit", currency))
+    }
+    require(history.distinctBy { it.budgetId to it.month }.size == history.size)
+    val paymentIds = mutableSetOf<String>()
+    val loans = data.rows("loans").indexed().map { (id, loan) ->
+        val currency = loan.required("currency")
+        if (loan.has("principalMinor")) {
+            LedgerLoanEntity(id, loan.required("personName"), currency, loan.getBoolean("isLent"),
+                loan.units("principalMinor"), loan.units("settledMinor"))
+        } else {
+            val historicPaid = if (loan.isNull("resolvedAt")) loan.optLong("androidHistoricPaid") else 0L
+            require(historicPaid >= 0L)
+            val principal = Math.addExact(loan.money("startingAmount", currency), historicPaid)
+            val paid = loan.rows("payments").indexed().values.fold(historicPaid) { sum, payment ->
+                require(paymentIds.add(payment.id()))
+                payment.optional("transactionID")?.let { transactionId ->
+                    val transaction = transactions.getValue(transactionId)
+                    require(transaction.required("loanID") == id && transaction.required("loanPaymentID") == payment.id())
+                }
+                Math.addExact(sum, payment.money("amount", currency).also { require(it > 0) })
+            }
+            require(loan.required("direction") in setOf("lent", "borrowed"))
+            LedgerLoanEntity(id, loan.required("counterparty"), currency, loan.required("direction") == "lent",
+                principal, if (loan.isNull("resolvedAt")) paid else principal)
+        }
+    }
+    require(loans.all { it.principalMinor > 0 && it.settledMinor in 0..it.principalMinor })
+    val loanIds = loans.map { it.id }.toSet()
+    require(transactions.values.all { it.isNull("loanID") || it.required("loanID") in loanIds })
+    val rates = data.rows("exchangeRates").map { r ->
+        val base = r.required("baseCurrency")
+        val quote = r.required("quoteCurrency")
+        val rate = r.optional("rateText") ?: r.rate().quoteUnitsPerBaseUnit
+        require(base != quote && rate.toBigDecimal().signum() > 0)
+        LedgerExchangeRateEntity("$base-$quote", base, quote, rate)
+    }
+    require(rates.distinctBy { it.id }.size == rates.size)
+    val goals = data.rows("savingsGoals").indexed().map { (id, goal) ->
+        val currency = goal.getJSONObject("targetAmount").required("currency")
+        LedgerSavingsGoalEntity(id, goal.required("name"), currency, goal.money("targetAmount", currency),
+            goal.money("currentAmount", currency))
+    }
+    val goalIds = goals.map { it.id }.toSet()
+    require(goals.all { it.targetMinor > 0 && it.savedMinor >= 0 })
+    require(entries.all { it.savingsGoalId == null || it.savingsGoalId in goalIds })
+    val contacts = data.rows("loanContacts").indexed().map { (id, c) -> LedgerLoanContactEntity(id, c.required("name")) }
+    val schedules = data.rows("scheduledTransactions").indexed().map { (id, t) ->
+        val entry = movements(t).single()
+        require(!entry.isTransfer)
+        require(t.required("frequency") in setOf("once", "daily", "weekly", "monthly", "yearly"))
+        require(t.optInt("recurrenceDay", 1) in 1..31)
+        val next = t.date("nextRunDate")
+        LedgerScheduleEntity(id, entry.accountId, entry.amountMinor, entry.isExpense, entry.note,
+            t.required("frequency").uppercase(), next.year, next.monthValue, next.dayOfMonth, t.getBoolean("isEnabled"))
+    }
+    val templates = data.rows("templates").indexed().map { (id, t) ->
+        val entry = movements(t).single()
+        require(!entry.isTransfer)
+        LedgerTemplateEntity(id, t.required("name"), entry.accountId, entry.amountMinor, entry.isExpense, entry.note)
+    }
+    // Retain iOS-only history, metadata and movement details when re-exporting.
+    val archive = if (wrapped) {
+        val stored = data.toString()
+        require(stored.toByteArray().size <= MAX_RECEIPT_BYTES)
+        LedgerArchiveEntity(json = stored)
+    } else null
+    LedgerSnapshot(
+        accounts = accounts, entries = entries, categories = categories, budgets = budgets, loans = loans,
+        exchangeRates = rates, savingsGoals = goals, schedules = schedules, templates = templates,
+        loanContacts = contacts, budgetLimits = limits, budgetHistory = history, receipts = receipts, archive = archive,
+    ).also { require(it.balances != null) }
+} catch (_: Exception) {
+    null
+}

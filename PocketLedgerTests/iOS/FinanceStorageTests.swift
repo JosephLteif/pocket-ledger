@@ -177,4 +177,30 @@ final class FinanceStorageTests: XCTestCase {
         let malformed = try JSONSerialization.data(withJSONObject: json)
         XCTAssertThrowsError(try LedgerBackupCodec.decodeBundle(malformed))
     }
+
+    @MainActor
+    func testProposedEditIsNotPublishedOnConflictAndRetryWritesOnce() throws {
+        let group = try temporaryDirectory()
+        let storage = FinanceStorage(groupDirectory: group, localDirectory: nil)
+        let cash = Account(name: "Cash", type: .cash, currency: .usd, openingBalance: Money(currency: .usd, minorUnits: 100))
+        XCTAssertTrue(storage.save(FinanceData(accounts: [cash], categories: [], transactions: [])))
+        let store = LedgerStore(storage: storage)
+        func deposit(_ amount: Int64) -> LedgerTransaction {
+            LedgerTransaction(
+                note: "Deposit", kind: .income, categoryID: nil, outflows: [],
+                inflows: [MoneyMovement(accountID: cash.id, money: Money(currency: .usd, minorUnits: amount))]
+            )
+        }
+        let shortcut = deposit(50)
+        let proposed = deposit(25)
+        XCTAssertTrue(storage.appendTransaction(shortcut))
+        XCTAssertFalse(store.addTransaction(proposed))
+        XCTAssertEqual(store.data.transactions.map(\.id), [shortcut.id])
+        XCTAssertEqual(store.ledgerIndex.availableBalance(for: .usd).minorUnits, 150)
+
+        XCTAssertTrue(store.addTransaction(proposed))
+        XCTAssertEqual(store.ledgerIndex.availableBalance(for: .usd).minorUnits, 175)
+        let reopened = FinanceStorage(groupDirectory: group, localDirectory: nil).load()
+        XCTAssertEqual(reopened.transactions.map(\.id), [shortcut.id, proposed.id])
+    }
 }

@@ -1,0 +1,1432 @@
+package com.josephlteif.pocketledger
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.AccountBox
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.josephlteif.pocketledger.shared.AvailableBalanceAccount
+import java.time.YearMonth
+import com.josephlteif.pocketledger.shared.CategoryNode
+import com.josephlteif.pocketledger.shared.LedgerCategories
+import com.josephlteif.pocketledger.shared.LedgerLoans
+import com.josephlteif.pocketledger.shared.LedgerTotals
+import com.josephlteif.pocketledger.shared.LoanDirection
+import com.josephlteif.pocketledger.shared.LoanRecord
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val AllCurrencies = listOf("USD", "LBP", "EUR")
+
+private enum class LedgerTab(val label: String, val icon: ImageVector) {
+    HOME("Home", Icons.Filled.Home),
+    TRANSACTIONS("Transactions", Icons.AutoMirrored.Filled.List),
+    ACCOUNTS("Accounts", Icons.Filled.AccountBox),
+    MORE("More", Icons.Filled.MoreVert),
+    SEARCH("Search", Icons.Filled.Search),
+}
+
+private enum class MoreDestination(val title: String) {
+    SAVINGS_GOALS("Savings goals"),
+    LOANS("Loans"),
+    BUDGETS("Budgets"),
+    SCHEDULED("Scheduled & subscriptions"),
+    METRICS("Metrics"),
+    TEMPLATES("Templates"),
+    CATEGORIES("Categories"),
+    EXCHANGE_RATES("Exchange rates"),
+    IMPORT_BACKUP("Import & Backup"),
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LedgerScreen(
+    snapshot: LedgerSnapshot,
+    balances: Map<String, Long>,
+    balancesHidden: Boolean,
+    appearanceMode: AppearanceMode,
+    appLockEnabled: Boolean,
+    enabledHomeWidgets: List<HomeWidget>,
+    deletedForUndo: LedgerEntry?,
+    onTogglePrivacy: () -> Unit,
+    onSetAppearance: (AppearanceMode) -> Unit,
+    onSetAppLockPin: (String?, Boolean) -> Unit,
+    onUpdateHomeWidgets: (List<HomeWidget>) -> Unit,
+    onAddLoanContact: (String) -> Unit,
+    onDeleteLoanContact: (LoanContactUiItem) -> Unit,
+    onImportBackupJson: suspend (String) -> String,
+    onUndoDelete: () -> Unit,
+    onDismissUndo: () -> Unit,
+    onOpenEditor: (Editor) -> Unit,
+    onAdjustBalance: (LedgerAccount, Long) -> Unit,
+    onAssetTrade: (AssetTradeRequest) -> Unit,
+    onToggleAccountInclude: (LedgerAccount) -> Unit,
+    onAddCategory: (String, String?, Boolean) -> Unit,
+    onToggleCategoryInclude: (CategoryUiItem) -> Unit,
+    onDeleteCategory: (CategoryUiItem) -> Unit,
+    onAddBudget: (String, String, Long, Int, Boolean) -> Unit,
+    onDeleteBudget: (BudgetUiItem) -> Unit,
+    onRecordLoanPayment: (LoanUiItem, Long, String) -> Unit,
+    onDeleteLoan: (LoanUiItem) -> Unit,
+    onSaveExchangeRate: (String, String, String) -> Unit,
+    onDeleteExchangeRate: (ExchangeRateUiItem) -> Unit,
+    onAddSavingsGoal: (String, String, Long) -> Unit,
+    onContributeSavingsGoal: (SavingsGoalUiItem, Long, String?) -> Unit,
+    onDeleteSavingsGoal: (SavingsGoalUiItem) -> Unit,
+    onAddSchedule: (LedgerScheduleEntity) -> Unit,
+    onToggleSchedule: (ScheduledUiItem) -> Unit,
+    onRunScheduleNow: (ScheduledUiItem) -> Unit,
+    onDeleteSchedule: (ScheduledUiItem) -> Unit,
+    onAddTemplate: (LedgerTemplateEntity) -> Unit,
+    onUseTemplate: (TemplateUiItem) -> Unit,
+    onDeleteTemplate: (TemplateUiItem) -> Unit,
+) {
+    val accounts = snapshot.accounts
+    val entries = snapshot.entries
+    val colors = LocalLedgerColors.current
+    var selectedTab by rememberSaveable { mutableStateOf(LedgerTab.HOME) }
+    var detailAccountId by rememberSaveable { mutableStateOf<String?>(null) }
+    var moreDestination by rememberSaveable { mutableStateOf<MoreDestination?>(null) }
+    var showAddMenu by remember { mutableStateOf(false) }
+    var showAppLockDialog by remember { mutableStateOf(false) }
+    var showCustomizeHome by remember { mutableStateOf(false) }
+
+    val accountsById = remember(accounts) { accounts.associateBy { it.id } }
+    val activeAccounts = remember(accounts) { accounts.filter { !it.isArchived } }
+    val detailAccount = detailAccountId?.let { accountsById[it] }
+    val inSubscreen = detailAccount != null || moreDestination != null
+    val hasTransferPair = remember(activeAccounts) { activeAccounts.size >= 2 }
+
+    Scaffold(
+        containerColor = colors.background,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
+                navigationIcon = {
+                    if (inSubscreen) {
+                        IconButton(onClick = { detailAccountId = null; moreDestination = null }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.accent)
+                        }
+                    }
+                },
+                title = {
+                    Column {
+                        Text(
+                            detailAccount?.name ?: moreDestination?.title ?: selectedTab.label,
+                            color = colors.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = if (inSubscreen) 20.sp else 24.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!inSubscreen && selectedTab == LedgerTab.HOME) {
+                            val today = remember { SimpleDateFormat("MMMM d, yyyy", Locale.getDefault()).format(Date()) }
+                            Text(today, color = colors.textSecondary, fontSize = 13.sp)
+                        }
+                    }
+                },
+                actions = {
+                    if (!inSubscreen && selectedTab == LedgerTab.HOME) {
+                        IconButton(onClick = { showCustomizeHome = true }) {
+                            Icon(Icons.Filled.Edit, contentDescription = "Customize Home", tint = colors.textSecondary)
+                        }
+                    }
+                    IconButton(onClick = onTogglePrivacy) {
+                        Icon(
+                            Icons.Filled.Lock,
+                            contentDescription = if (balancesHidden) "Show balances" else "Hide balances",
+                            tint = if (balancesHidden) colors.warning else colors.textSecondary,
+                        )
+                    }
+                    if (!inSubscreen && selectedTab == LedgerTab.ACCOUNTS) {
+                        TextButton(onClick = { onOpenEditor(Editor(EditorMode.ACCOUNT)) }) {
+                            Icon(Icons.Filled.Add, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(4.dp))
+                            Text("Account", color = colors.accent, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else if (!inSubscreen) {
+                        Box {
+                            IconButton(onClick = { showAddMenu = true }) {
+                                Icon(Icons.Filled.Add, contentDescription = "Add", tint = colors.accent)
+                            }
+                            AddActionMenu(
+                                expanded = showAddMenu,
+                                hasAccounts = activeAccounts.isNotEmpty(),
+                                hasTransferPair = hasTransferPair,
+                                onDismiss = { showAddMenu = false },
+                                onAction = { mode ->
+                                    showAddMenu = false
+                                    onOpenEditor(Editor(mode, activeAccounts.firstOrNull()))
+                                },
+                            )
+                        }
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            Column {
+                if (deletedForUndo != null) {
+                    UndoDeleteBanner(deletedForUndo, onUndo = onUndoDelete, onDismiss = onDismissUndo)
+                }
+                NavigationBar(containerColor = colors.surface) {
+                    for (tab in LedgerTab.entries) {
+                        NavigationBarItem(
+                            selected = !inSubscreen && selectedTab == tab,
+                            onClick = {
+                                detailAccountId = null
+                                moreDestination = null
+                                selectedTab = tab
+                            },
+                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                            label = { Text(tab.label, maxLines = 1) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = colors.accent,
+                                selectedTextColor = colors.accent,
+                                indicatorColor = colors.surfaceElevated,
+                                unselectedIconColor = colors.textSecondary,
+                                unselectedTextColor = colors.textSecondary,
+                            ),
+                        )
+                    }
+                }
+            }
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            when {
+                detailAccount != null -> {
+                    val hasPeer = activeAccounts.any { it.id != detailAccount.id }
+                    if (detailAccount.type == "physicalAsset" && !detailAccount.isArchived) {
+                        AssetTradeActions(detailAccount, activeAccounts, balances[detailAccount.id] ?: 0L, onAssetTrade)
+                    }
+                    AccountDetailContent(
+                        account = detailAccount,
+                        balance = balances[detailAccount.id] ?: detailAccount.openingMinor,
+                        entries = entries,
+                        hasSameCurrencyPeer = hasPeer,
+                        balancesHidden = balancesHidden,
+                        onOpenEditor = onOpenEditor,
+                        onAdjustBalance = onAdjustBalance,
+                        onToggleIncludeInTotals = onToggleAccountInclude,
+                    )
+                }
+                moreDestination != null -> MoreSubscreen(
+                    destination = moreDestination!!,
+                    snapshot = snapshot,
+                    balances = balances,
+                    accountsById = accountsById,
+                    balancesHidden = balancesHidden,
+                    onImportBackupJson = onImportBackupJson,
+                    onAddCategory = onAddCategory,
+                    onToggleCategoryInclude = onToggleCategoryInclude,
+                    onDeleteCategory = onDeleteCategory,
+                    onAddBudget = onAddBudget,
+                    onDeleteBudget = onDeleteBudget,
+                    onOpenAddLoan = { onOpenEditor(Editor(EditorMode.LOAN)) },
+                    onAddLoanContact = onAddLoanContact,
+                    onDeleteLoanContact = onDeleteLoanContact,
+                    onRecordLoanPayment = onRecordLoanPayment,
+                    onDeleteLoan = onDeleteLoan,
+                    onSaveExchangeRate = onSaveExchangeRate,
+                    onDeleteExchangeRate = onDeleteExchangeRate,
+                    onAddSavingsGoal = onAddSavingsGoal,
+                    onContributeSavingsGoal = onContributeSavingsGoal,
+                    onDeleteSavingsGoal = onDeleteSavingsGoal,
+                    onAddSchedule = onAddSchedule,
+                    onToggleSchedule = onToggleSchedule,
+                    onRunScheduleNow = onRunScheduleNow,
+                    onDeleteSchedule = onDeleteSchedule,
+                    onAddTemplate = onAddTemplate,
+                    onUseTemplate = onUseTemplate,
+                    onDeleteTemplate = onDeleteTemplate,
+                )
+                else -> when (selectedTab) {
+                    LedgerTab.HOME -> HomeTab(
+                        snapshot = snapshot,
+                        activeAccounts = activeAccounts,
+                        balances = balances,
+                        accountsById = accountsById,
+                        enabledWidgets = enabledHomeWidgets,
+                        balancesHidden = balancesHidden,
+                        onOpenEditor = onOpenEditor,
+                        onOpenAccount = { detailAccountId = it.id },
+                        onSeeAllTransactions = { selectedTab = LedgerTab.TRANSACTIONS },
+                        onSeeAccounts = { selectedTab = LedgerTab.ACCOUNTS },
+                        onSeeLoans = { selectedTab = LedgerTab.MORE; moreDestination = MoreDestination.LOANS },
+                        onSeeBudgets = { selectedTab = LedgerTab.MORE; moreDestination = MoreDestination.BUDGETS },
+                        onSeeScheduled = { selectedTab = LedgerTab.MORE; moreDestination = MoreDestination.SCHEDULED },
+                        onCustomizeHome = { showCustomizeHome = true },
+                    )
+                    LedgerTab.TRANSACTIONS -> TransactionsTab(
+                        accounts = accounts,
+                        activeAccounts = activeAccounts,
+                        categories = snapshot.categories,
+                        entries = entries,
+                        accountsById = accountsById,
+                        balancesHidden = balancesHidden,
+                        onOpenEditor = onOpenEditor,
+                    )
+                    LedgerTab.ACCOUNTS -> AccountsTab(
+                        accounts = accounts,
+                        activeAccounts = activeAccounts,
+                        balances = balances,
+                        balancesHidden = balancesHidden,
+                        onOpenAccount = { detailAccountId = it.id },
+                        onOpenEditor = onOpenEditor,
+                    )
+                    LedgerTab.MORE -> MoreTab(
+                        appearanceMode = appearanceMode,
+                        appLockEnabled = appLockEnabled,
+                        onSetAppearance = onSetAppearance,
+                        onOpenAppLock = { showAppLockDialog = true },
+                        onOpenDestination = { moreDestination = it },
+                    )
+                    LedgerTab.SEARCH -> GlobalSearchTab(
+                        snapshot = snapshot,
+                        balances = balances,
+                        balancesHidden = balancesHidden,
+                        onOpenAccount = { detailAccountId = it.id },
+                        onOpenEntry = { entry -> onOpenEditor(Editor(EditorMode.EDIT_ENTRY, accountsById[entry.accountId], entry)) },
+                    )
+                }
+            }
+        }
+    }
+    if (showCustomizeHome) {
+        DashboardCustomizeSheet(
+            enabledWidgets = enabledHomeWidgets,
+            dismiss = { showCustomizeHome = false },
+            onUpdate = onUpdateHomeWidgets,
+        )
+    }
+    if (showAppLockDialog) {
+        AppLockSettingsDialog(
+            isEnabled = appLockEnabled,
+            dismiss = { showAppLockDialog = false },
+            onSetPin = { pin, biometric ->
+                onSetAppLockPin(pin, biometric)
+                showAppLockDialog = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun AddActionMenu(
+    expanded: Boolean,
+    hasAccounts: Boolean,
+    hasTransferPair: Boolean,
+    onDismiss: () -> Unit,
+    onAction: (EditorMode) -> Unit,
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = LocalLedgerColors.current.surface) {
+        if (hasAccounts) {
+            DropdownMenuItem(text = { Text("Add expense") }, onClick = { onAction(EditorMode.EXPENSE) })
+            DropdownMenuItem(text = { Text("Add income") }, onClick = { onAction(EditorMode.INCOME) })
+        }
+        if (hasTransferPair) {
+            DropdownMenuItem(text = { Text("Add transfer") }, onClick = { onAction(EditorMode.TRANSFER) })
+        }
+        DropdownMenuItem(text = { Text("Add loan") }, onClick = { onAction(EditorMode.LOAN) })
+        DropdownMenuItem(text = { Text("Add physical asset") }, onClick = { onAction(EditorMode.PHYSICAL_ASSET) })
+        DropdownMenuItem(text = { Text("Add account") }, onClick = { onAction(EditorMode.ACCOUNT) })
+    }
+}
+
+@Composable
+private fun HomeTab(
+    snapshot: LedgerSnapshot,
+    activeAccounts: List<LedgerAccount>,
+    balances: Map<String, Long>,
+    accountsById: Map<String, LedgerAccount>,
+    enabledWidgets: List<HomeWidget>,
+    balancesHidden: Boolean,
+    onOpenEditor: (Editor) -> Unit,
+    onOpenAccount: (LedgerAccount) -> Unit,
+    onSeeAllTransactions: () -> Unit,
+    onSeeAccounts: () -> Unit,
+    onSeeLoans: () -> Unit,
+    onSeeBudgets: () -> Unit,
+    onSeeScheduled: () -> Unit,
+    onCustomizeHome: () -> Unit,
+) {
+    val accounts = snapshot.accounts
+    val entries = snapshot.entries
+    if (accounts.isEmpty()) {
+        EmptyLedgerCard(onAddAccount = { onOpenEditor(Editor(EditorMode.ACCOUNT)) })
+        return
+    }
+    if (enabledWidgets.isEmpty()) {
+        LedgerCard {
+            Text("Your dashboard is empty", color = LocalLedgerColors.current.textPrimary, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            TextButton(onClick = onCustomizeHome) { Text("Choose widgets", color = LocalLedgerColors.current.accent) }
+        }
+        return
+    }
+    for (widget in enabledWidgets) {
+        when (widget) {
+            HomeWidget.BALANCE -> IncludedBalancesCard(accounts = accounts, balances = balances, balancesHidden = balancesHidden)
+            HomeWidget.MONTH_SUMMARY -> ThisMonthSummaryCard(
+                entries = remember(entries, snapshot.categories) {
+                    val nodes = snapshot.categories.associate {
+                        it.id to CategoryNode(it.id, it.name, it.parentId, it.includeInTotals, it.isArchived)
+                    }
+                    entries.filter { LedgerCategories.isIncludedInTotals(it.categoryId, nodes) }
+                },
+                accountsById = accountsById,
+                balancesHidden = balancesHidden,
+                onSeeTransactions = onSeeAllTransactions,
+            )
+            HomeWidget.BUDGET_PULSE -> BudgetPulseHomeCard(
+                snapshot = snapshot,
+                accountsById = accountsById,
+                balancesHidden = balancesHidden,
+                onSeeBudgets = onSeeBudgets,
+            )
+            HomeWidget.UPCOMING -> UpcomingSchedulesHomeCard(
+                schedules = snapshot.schedules,
+                accountsById = accountsById,
+                balancesHidden = balancesHidden,
+                onSeeScheduled = onSeeScheduled,
+            )
+            HomeWidget.RECENT_ACTIVITY -> RecentActivityCard(
+                entries = entries.take(5),
+                accountsById = accountsById,
+                balancesHidden = balancesHidden,
+                onEntryClick = { entry -> onOpenEditor(Editor(EditorMode.EDIT_ENTRY, accountsById[entry.accountId], entry)) },
+                onSeeAll = onSeeAllTransactions,
+            )
+            HomeWidget.PHYSICAL_ASSETS -> PhysicalAssetGainCard(
+                accounts = activeAccounts,
+                balances = balances,
+                balancesHidden = balancesHidden,
+                onOpenAccount = onOpenAccount,
+            )
+            HomeWidget.ACCOUNTS -> AccountsSummaryCard(
+                accounts = activeAccounts.ifEmpty { accounts },
+                balances = balances,
+                balancesHidden = balancesHidden,
+                onSeeAll = onSeeAccounts,
+                onAccountClick = onOpenAccount,
+            )
+            HomeWidget.LOANS -> LoansHomeCard(
+                loans = snapshot.loans,
+                balancesHidden = balancesHidden,
+                onSeeAll = onSeeLoans,
+            )
+            HomeWidget.CASH_FLOW -> ProjectedCashFlowHomeCard(
+                schedules = snapshot.schedules,
+                accountsById = accountsById,
+                balancesHidden = balancesHidden,
+                onSeeScheduled = onSeeScheduled,
+            )
+            HomeWidget.STORAGE_STATUS -> StorageStatusHomeCard()
+        }
+    }
+}
+
+@Composable
+private fun ThisMonthSummaryCard(
+    entries: List<LedgerEntry>,
+    accountsById: Map<String, LedgerAccount>,
+    balancesHidden: Boolean,
+    onSeeTransactions: () -> Unit,
+) {
+    val colors = LocalLedgerColors.current
+    val monthEntries = remember(entries, accountsById) {
+        filterLedgerEntries(entries, TxFilterState(period = TxPeriodPreset.THIS_MONTH), accountsById, emptyMap())
+    }
+    val flows = remember(monthEntries, accountsById) {
+        val movements = monthEntries.mapNotNull { entry ->
+            val account = accountsById[entry.accountId] ?: return@mapNotNull null
+            com.josephlteif.pocketledger.shared.CashFlowMovement(
+                account.currency, entry.amountMinor, entry.isExpense, entry.isTransfer,
+                includeInTotals = account.includeInTotals && !account.isArchived,
+            )
+        }
+        com.josephlteif.pocketledger.shared.LedgerSummary.cashFlowByCurrency(movements)
+    }
+    LedgerCard {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onSeeTransactions),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column {
+                Text("This month", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("${monthEntries.size} ${if (monthEntries.size == 1) "transaction" else "transactions"}", color = colors.textSecondary, fontSize = 12.sp)
+            }
+            Text("Details", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        if (flows.isEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text("No income or expenses recorded this month.", color = colors.textSecondary, fontSize = 13.sp)
+        } else {
+            Spacer(Modifier.height(8.dp))
+            flows.entries.forEachIndexed { index, (currency, flow) ->
+                if (index > 0) HorizontalDivider(color = colors.divider)
+                if (flow != null) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(currency, color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column {
+                                Text("Income", color = colors.textSecondary, fontSize = 11.sp)
+                                Text(formatCurrencyAmount(flow.incomeMinorUnits, currency, balancesHidden), color = colors.income, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Expenses", color = colors.textSecondary, fontSize = 11.sp)
+                                Text(formatCurrencyAmount(flow.expenseMinorUnits, currency, balancesHidden), color = colors.expense, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("Net", color = colors.textSecondary, fontSize = 11.sp)
+                                Text(
+                                    formatCurrencyAmount(flow.netMinorUnits, currency, balancesHidden),
+                                    color = if (flow.netMinorUnits >= 0) colors.positive else colors.expense,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BudgetPulseHomeCard(
+    snapshot: LedgerSnapshot,
+    accountsById: Map<String, LedgerAccount>,
+    balancesHidden: Boolean,
+    onSeeBudgets: () -> Unit,
+) {
+    if (snapshot.budgets.isEmpty()) return
+    val colors = LocalLedgerColors.current
+    val categoryNodes = remember(snapshot.categories) {
+        snapshot.categories.associate { it.id to CategoryNode(it.id, it.name, it.parentId, it.includeInTotals, it.isArchived) }
+    }
+    val month = currentMonthKey()
+    val items = remember(snapshot, month) { snapshot.monthlyBudgets(month, accountsById, categoryNodes) }
+    if (items.isEmpty()) return
+    LedgerCard {
+        Row(Modifier.fillMaxWidth().clickable(onClick = onSeeBudgets), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column {
+                Text("Budget pulse", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("This month", color = colors.textSecondary, fontSize = 12.sp)
+            }
+            Text("Manage", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(8.dp))
+        items.take(3).forEachIndexed { index, budget ->
+            if (index > 0) Spacer(Modifier.height(10.dp))
+            if (budget.monthlyLimit == null) {
+                Text("${budget.categoryName} · Amount out of range", color = colors.expense)
+                return@forEachIndexed
+            }
+            val spent = budget.spentMinor
+            val ratio = if (budget.limitMinor > 0L) (spent.toFloat() / budget.limitMinor.toFloat()).coerceIn(0f, 1f) else 0f
+            val over = spent > budget.limitMinor
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(LedgerCategories.path(budget.categoryId, categoryNodes), color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        "${formatCurrencyAmount(spent, budget.currency, balancesHidden)} / ${formatCurrencyAmount(budget.limitMinor, budget.currency, balancesHidden)}",
+                        color = if (over) colors.expense else colors.textSecondary,
+                        fontSize = 12.sp,
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { ratio },
+                    modifier = Modifier.fillMaxWidth().height(6.dp),
+                    color = if (over) colors.expense else colors.accent,
+                    trackColor = colors.surfaceElevated,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpcomingSchedulesHomeCard(
+    schedules: List<LedgerScheduleEntity>,
+    accountsById: Map<String, LedgerAccount>,
+    balancesHidden: Boolean,
+    onSeeScheduled: () -> Unit,
+) {
+    val active = remember(schedules) { schedules.filter { it.isEnabled }.take(3) }
+    if (active.isEmpty()) return
+    val colors = LocalLedgerColors.current
+    LedgerCard {
+        Row(Modifier.fillMaxWidth().clickable(onClick = onSeeScheduled), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column {
+                Text("Upcoming", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("Bills and recurring entries", color = colors.textSecondary, fontSize = 12.sp)
+            }
+            Text("Manage", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(6.dp))
+        active.forEachIndexed { index, item ->
+            if (index > 0) HorizontalDivider(color = colors.divider)
+            val acc = accountsById[item.accountId]
+            val code = acc?.currency ?: "USD"
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(item.note.ifBlank { if (item.isExpense) "Scheduled expense" else "Scheduled income" }, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text("%04d-%02d-%02d · %s".format(item.nextYear, item.nextMonth, item.nextDay, acc?.name ?: code), color = colors.textSecondary, fontSize = 12.sp)
+                }
+                Text(
+                    (if (item.isExpense) "−" else "+") + formatCurrencyAmount(item.amountMinor, code, balancesHidden),
+                    color = if (item.isExpense) colors.expense else colors.income,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProjectedCashFlowHomeCard(
+    schedules: List<LedgerScheduleEntity>,
+    accountsById: Map<String, LedgerAccount>,
+    balancesHidden: Boolean,
+    onSeeScheduled: () -> Unit,
+) {
+    val active = remember(schedules) { schedules.filter { it.isEnabled } }
+    if (active.isEmpty()) return
+    val colors = LocalLedgerColors.current
+    val flows = remember(active, accountsById) {
+        val movements = active.mapNotNull { item ->
+            val acc = accountsById[item.accountId] ?: return@mapNotNull null
+            com.josephlteif.pocketledger.shared.CashFlowMovement(acc.currency, item.amountMinor, item.isExpense, false, true)
+        }
+        com.josephlteif.pocketledger.shared.LedgerSummary.cashFlowByCurrency(movements)
+    }
+    LedgerCard {
+        Row(Modifier.fillMaxWidth().clickable(onClick = onSeeScheduled), horizontalArrangement = Arrangement.SpaceBetween) {
+            Column {
+                Text("Projected cash flow", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("Active recurring entries", color = colors.textSecondary, fontSize = 12.sp)
+            }
+            Text("Scheduled", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(8.dp))
+        flows.forEach { (currency, flow) ->
+            if (flow != null) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(currency, color = colors.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        formatCurrencyAmount(flow.netMinorUnits, currency, balancesHidden),
+                        color = if (flow.netMinorUnits >= 0) colors.positive else colors.expense,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageStatusHomeCard() {
+    val colors = LocalLedgerColors.current
+    LedgerCard {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Storage status", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text("Offline Room v5 healthy", color = colors.positive, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun PhysicalAssetGainCard(
+    accounts: List<LedgerAccount>,
+    balances: Map<String, Long>,
+    balancesHidden: Boolean,
+    onOpenAccount: (LedgerAccount) -> Unit,
+) {
+    val colors = LocalLedgerColors.current
+    val assets = remember(accounts) { accounts.filter { it.type == "physicalAsset" } }
+    if (assets.isEmpty()) return
+    LedgerCard {
+        Text("Physical asset gains", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text("Gold and silver valuation vs cost basis", color = colors.textSecondary, fontSize = 12.sp)
+        Spacer(Modifier.height(6.dp))
+        assets.forEachIndexed { index, account ->
+            if (index > 0) HorizontalDivider(color = colors.divider)
+            val recorded = balances[account.id] ?: account.openingMinor
+            val valued = physicalAssetValuationMinor(account, recorded)
+            val gain = valued - recorded
+            val metalLabel = listOfNotNull(
+                account.metalType?.replaceFirstChar { it.uppercase() },
+                account.metalQuantity?.let { q -> "$q ${if (account.metalUnit == "ounce") "oz" else "g"}" },
+            ).joinToString(" · ")
+            Row(
+                Modifier.fillMaxWidth().clickable { onOpenAccount(account) }.padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(account.name, color = colors.textPrimary, fontWeight = FontWeight.Medium)
+                    Text(metalLabel.ifBlank { "Physical asset" }, color = colors.textSecondary, fontSize = 12.sp)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(formatCurrencyAmount(valued, account.currency, balancesHidden), color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
+                    val gainPrefix = if (gain >= 0) "+" else ""
+                    val gainColor = if (gain >= 0) colors.positive else colors.expense
+                    Text(
+                        if (balancesHidden) "••••" else "$gainPrefix${formatCurrencyAmount(gain, account.currency)}",
+                        color = gainColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoansHomeCard(
+    loans: List<LedgerLoanEntity>,
+    balancesHidden: Boolean,
+    onSeeAll: () -> Unit,
+) {
+    if (loans.isEmpty()) return
+    val colors = LocalLedgerColors.current
+    val records = remember(loans) {
+        loans.map {
+            LoanRecord(it.id, it.currency, if (it.isLent) LoanDirection.LENT else LoanDirection.BORROWED, it.principalMinor, it.settledMinor)
+        }
+    }
+    val lent = remember(records) { LedgerLoans.totalsByCurrency(records, LoanDirection.LENT) }
+    val borrowed = remember(records) { LedgerLoans.totalsByCurrency(records, LoanDirection.BORROWED) }
+    val currencies = remember(lent, borrowed) { (lent.keys + borrowed.keys).toList() }
+    LedgerCard {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Loans", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            TextButton(onClick = onSeeAll, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                Text("Manage", color = colors.accent, fontSize = 13.sp)
+            }
+        }
+        currencies.forEachIndexed { index, code ->
+            if (index > 0) HorizontalDivider(color = colors.divider)
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(code, color = colors.textSecondary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    lent[code]?.let { Text("Lent ${formatCurrencyAmount(it, code, balancesHidden)}", color = colors.positive, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+                    borrowed[code]?.let { Text("Owed ${formatCurrencyAmount(it, code, balancesHidden)}", color = colors.expense, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IncludedBalancesCard(
+    accounts: List<LedgerAccount>,
+    balances: Map<String, Long>,
+    balancesHidden: Boolean,
+) {
+    val colors = LocalLedgerColors.current
+    var showAllCurrencies by rememberSaveable { mutableStateOf(false) }
+    val sharedAccounts = remember(accounts, balances) {
+        accounts.map {
+            val recorded = balances[it.id] ?: it.openingMinor
+            AvailableBalanceAccount(
+                currency = it.currency,
+                balanceMinorUnits = physicalAssetValuationMinor(it, recorded),
+                isLoan = it.type == "loan",
+                includeInTotals = it.includeInTotals,
+                isArchived = it.isArchived,
+            )
+        }
+    }
+    val usedCurrencies = remember(accounts) {
+        accounts.filter { !it.isArchived && it.includeInTotals && it.type != "loan" }.map { it.currency }.toSet()
+    }
+    val currencies = if (showAllCurrencies || usedCurrencies.isEmpty()) AllCurrencies
+        else AllCurrencies.filter { it in usedCurrencies }
+
+    LedgerCard {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Included balances", color = colors.textSecondary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            if (usedCurrencies.isNotEmpty() && usedCurrencies.size < AllCurrencies.size) {
+                TextButton(
+                    onClick = { showAllCurrencies = !showAllCurrencies },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Text(if (showAllCurrencies) "Show used" else "Show all", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        currencies.forEachIndexed { index, code ->
+            if (index > 0) HorizontalDivider(color = colors.divider)
+            val total = LedgerTotals.availableBalance(sharedAccounts, code)
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(code, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Text(currencyName(code), color = colors.textSecondary, fontSize = 12.sp)
+                }
+                Text(
+                    total?.let { formatCurrencyAmount(it, code, balancesHidden) } ?: "Unavailable",
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 20.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickActionsRow(
+    primaryAccount: LedgerAccount,
+    hasTransferPair: Boolean,
+    onOpenEditor: (Editor) -> Unit,
+) {
+    val colors = LocalLedgerColors.current
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            onClick = { onOpenEditor(Editor(EditorMode.EXPENSE, primaryAccount)) },
+            modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
+            contentPadding = PaddingValues(horizontal = 10.dp),
+        ) { Text("Expense", maxLines = 1) }
+        OutlinedButton(
+            onClick = { onOpenEditor(Editor(EditorMode.INCOME, primaryAccount)) },
+            modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, colors.divider),
+            contentPadding = PaddingValues(horizontal = 10.dp),
+        ) { Text("Income", color = colors.accent, maxLines = 1) }
+        if (hasTransferPair) {
+            OutlinedButton(
+                onClick = { onOpenEditor(Editor(EditorMode.TRANSFER, primaryAccount)) },
+                modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, colors.divider),
+                contentPadding = PaddingValues(horizontal = 10.dp),
+            ) { Text("Transfer", color = colors.accent, maxLines = 1) }
+        }
+    }
+}
+
+@Composable
+private fun AccountsSummaryCard(
+    accounts: List<LedgerAccount>,
+    balances: Map<String, Long>,
+    balancesHidden: Boolean,
+    onSeeAll: () -> Unit,
+    onAccountClick: (LedgerAccount) -> Unit,
+) {
+    val colors = LocalLedgerColors.current
+    LedgerCard {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Accounts", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            TextButton(onClick = onSeeAll, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                Text("Manage", color = colors.accent, fontSize = 13.sp)
+            }
+        }
+        accounts.forEachIndexed { index, account ->
+            if (index > 0) HorizontalDivider(color = colors.divider)
+            Row(
+                Modifier.fillMaxWidth().clickable { onAccountClick(account) }.padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(account.name, color = colors.textPrimary, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${account.currency} · ${accountTypeLabel(account.type)}", color = colors.textSecondary, fontSize = 12.sp)
+                }
+                Text(
+                    formatCurrencyAmount(balances[account.id] ?: account.openingMinor, account.currency, balancesHidden),
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentActivityCard(
+    entries: List<LedgerEntry>,
+    accountsById: Map<String, LedgerAccount>,
+    balancesHidden: Boolean,
+    onEntryClick: (LedgerEntry) -> Unit,
+    onSeeAll: () -> Unit,
+) {
+    val colors = LocalLedgerColors.current
+    LedgerCard {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Recent activity", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (entries.isNotEmpty()) {
+                TextButton(onClick = onSeeAll, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                    Text("See all", color = colors.accent, fontSize = 13.sp)
+                }
+            }
+        }
+        if (entries.isEmpty()) {
+            Text(
+                "Add an expense, income, or transfer to build your ledger history.",
+                color = colors.textSecondary,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        } else {
+            entries.forEachIndexed { index, entry ->
+                if (index > 0) HorizontalDivider(color = colors.divider)
+                EntryRow(entry, accountsById[entry.accountId], balancesHidden) { onEntryClick(entry) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TransactionsTab(
+    accounts: List<LedgerAccount>,
+    activeAccounts: List<LedgerAccount>,
+    categories: List<LedgerCategoryEntity>,
+    entries: List<LedgerEntry>,
+    accountsById: Map<String, LedgerAccount>,
+    balancesHidden: Boolean,
+    onOpenEditor: (Editor) -> Unit,
+) {
+    val colors = LocalLedgerColors.current
+    var filterState by remember { mutableStateOf(TxFilterState()) }
+    var showFilterSheet by remember { mutableStateOf(false) }
+    val categoryNamesById = remember(categories) { categories.associate { it.id to it.name } }
+    val filtered = remember(entries, filterState, accountsById, categoryNamesById) {
+        filterLedgerEntries(entries, filterState, accountsById, categoryNamesById)
+    }
+    val activeFilterCount = listOfNotNull(
+        filterState.type.takeIf { it != TxTypeFilter.ALL },
+        filterState.period.takeIf { it != TxPeriodPreset.ALL_TIME },
+        filterState.accountId,
+        filterState.categoryId,
+    ).size
+
+    OutlinedTextField(
+        value = filterState.query,
+        onValueChange = { filterState = filterState.copy(query = it) },
+        modifier = Modifier.fillMaxWidth(),
+        placeholder = { Text("Search transactions") },
+        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+        trailingIcon = {
+            if (filterState.query.isNotEmpty()) {
+                IconButton(onClick = { filterState = filterState.copy(query = "") }) {
+                    Icon(Icons.Filled.Clear, contentDescription = "Clear search")
+                }
+            }
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+    )
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedButton(
+            onClick = { showFilterSheet = true },
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, if (activeFilterCount > 0) colors.accent else colors.divider),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            Text(
+                if (activeFilterCount > 0) "Filters ($activeFilterCount) · ${filterState.period.label}"
+                else "Filters · ${filterState.period.label}",
+                color = colors.accent,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        if (activeFilterCount > 0 || filterState.query.isNotBlank()) {
+            TextButton(onClick = { filterState = TxFilterState() }) {
+                Text("Clear", color = colors.textSecondary, fontSize = 13.sp)
+            }
+        }
+    }
+    if (filtered.isEmpty()) {
+        LedgerCard {
+            Column(Modifier.fillMaxWidth().padding(vertical = 18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    if (entries.isEmpty()) "No transactions yet" else "No matching transactions",
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (entries.isEmpty()) "Use + to record an expense, income, or transfer."
+                    else "Try changing your filters or search.",
+                    color = colors.textSecondary,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                )
+                if (entries.isEmpty() && activeAccounts.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = { onOpenEditor(Editor(EditorMode.EXPENSE, activeAccounts.first())) },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                    ) { Text("Add expense") }
+                }
+            }
+        }
+    } else {
+        TransactionsSummaryCard(
+            entries = filtered,
+            accountsById = accountsById,
+            balancesHidden = balancesHidden,
+        )
+        val dayFormat = remember { SimpleDateFormat("MMMM d, yyyy", Locale.getDefault()) }
+        val grouped = remember(filtered) {
+            filtered.groupBy { dayFormat.format(Date(it.createdAt)) }
+        }
+        for ((dayLabel, dayEntries) in grouped) {
+            LedgerCard {
+                Text(dayLabel, color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                dayEntries.forEachIndexed { index, entry ->
+                    if (index > 0) HorizontalDivider(color = colors.divider)
+                    EntryRow(entry, accountsById[entry.accountId], balancesHidden) {
+                        onOpenEditor(Editor(EditorMode.EDIT_ENTRY, accountsById[entry.accountId], entry))
+                    }
+                }
+            }
+        }
+    }
+    if (showFilterSheet) {
+        TransactionFilterSheet(
+            state = filterState,
+            accounts = accounts,
+            categories = categories,
+            dismiss = { showFilterSheet = false },
+            onApply = { updated ->
+                filterState = updated
+                showFilterSheet = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun AccountsTab(
+    accounts: List<LedgerAccount>,
+    activeAccounts: List<LedgerAccount>,
+    balances: Map<String, Long>,
+    balancesHidden: Boolean,
+    onOpenAccount: (LedgerAccount) -> Unit,
+    onOpenEditor: (Editor) -> Unit,
+) {
+    val colors = LocalLedgerColors.current
+    if (accounts.isEmpty()) {
+        EmptyLedgerCard(onAddAccount = { onOpenEditor(Editor(EditorMode.ACCOUNT)) })
+        return
+    }
+    var overviewExpanded by rememberSaveable { mutableStateOf(true) }
+    var archivedExpanded by rememberSaveable { mutableStateOf(false) }
+    val archivedAccounts = remember(accounts) { accounts.filter { it.isArchived } }
+    val typeOrder = listOf("cash", "bankAccount", "physicalAsset", "investment", "loan")
+
+    // Collapsible Account Overview (matching iOS AccountsView)
+    LedgerCard {
+        Row(
+            Modifier.fillMaxWidth().clickable { overviewExpanded = !overviewExpanded },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column {
+                Text("Account overview", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("${activeAccounts.size} active · ${archivedAccounts.size} archived", color = colors.textSecondary, fontSize = 12.sp)
+            }
+            Text(if (overviewExpanded) "Hide" else "Show", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        if (overviewExpanded) {
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = colors.divider)
+            Spacer(Modifier.height(10.dp))
+            Text("By type", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            for (type in typeOrder) {
+                val ofType = activeAccounts.filter { it.type == type }
+                if (ofType.isEmpty()) continue
+                val byCurrency = ofType.groupBy { it.currency }.mapNotNull { (code, list) ->
+                    val sum = LedgerTotals.sumMinorUnits(list.map { acc ->
+                        physicalAssetValuationMinor(acc, balances[acc.id] ?: acc.openingMinor)
+                    }) ?: return@mapNotNull null
+                    formatCurrencyAmount(sum, code, balancesHidden)
+                }.joinToString(" · ")
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("${accountTypeLabel(type)} (${ofType.size})", color = colors.textPrimary, fontSize = 13.sp)
+                    Text(byCurrency, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+
+    IncludedBalancesCard(accounts = accounts, balances = balances, balancesHidden = balancesHidden)
+
+    // Grouped by Account Type (matching iOS AccountsView)
+    for (type in typeOrder) {
+        val grouped = activeAccounts.filter { it.type == type }
+        if (grouped.isEmpty()) continue
+        LedgerCard {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(accountTypeLabel(type), color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("${grouped.size}", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+            Spacer(Modifier.height(4.dp))
+            grouped.forEachIndexed { index, account ->
+                if (index > 0) HorizontalDivider(color = colors.divider)
+                val recorded = balances[account.id] ?: account.openingMinor
+                val valued = physicalAssetValuationMinor(account, recorded)
+                val meta = buildList {
+                    add(account.currency)
+                    if (account.type == "physicalAsset" && !account.metalType.isNullOrBlank()) {
+                        add("${account.metalType.replaceFirstChar { it.uppercase() }} ${account.metalQuantity.orEmpty()} ${if (account.metalUnit == "ounce") "oz" else "g"}".trim())
+                    }
+                    if (!account.includeInTotals) add("Excluded")
+                }.joinToString(" · ")
+                Row(
+                    Modifier.fillMaxWidth().clickable { onOpenAccount(account) }.padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(account.name, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(meta, color = colors.textSecondary, fontSize = 12.sp)
+                    }
+                    Text(
+                        formatCurrencyAmount(valued, account.currency, balancesHidden),
+                        color = colors.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+
+    if (archivedAccounts.isNotEmpty()) {
+        LedgerCard {
+            Row(
+                Modifier.fillMaxWidth().clickable { archivedExpanded = !archivedExpanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Archived accounts (${archivedAccounts.size})", color = colors.textSecondary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (archivedExpanded) "Hide" else "Show", color = colors.accent, fontSize = 13.sp)
+            }
+            if (archivedExpanded) {
+                Spacer(Modifier.height(6.dp))
+                archivedAccounts.forEachIndexed { index, account ->
+                    if (index > 0) HorizontalDivider(color = colors.divider)
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onOpenAccount(account) }.padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(account.name, color = colors.textSecondary, fontSize = 14.sp)
+                        Text(
+                            formatCurrencyAmount(balances[account.id] ?: account.openingMinor, account.currency, balancesHidden),
+                            color = colors.textSecondary,
+                            fontSize = 14.sp,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoreSubscreen(
+    destination: MoreDestination,
+    snapshot: LedgerSnapshot,
+    balances: Map<String, Long>,
+    accountsById: Map<String, LedgerAccount>,
+    balancesHidden: Boolean,
+    onImportBackupJson: suspend (String) -> String,
+    onAddCategory: (String, String?, Boolean) -> Unit,
+    onToggleCategoryInclude: (CategoryUiItem) -> Unit,
+    onDeleteCategory: (CategoryUiItem) -> Unit,
+    onAddBudget: (String, String, Long, Int, Boolean) -> Unit,
+    onDeleteBudget: (BudgetUiItem) -> Unit,
+    onOpenAddLoan: () -> Unit,
+    onAddLoanContact: (String) -> Unit,
+    onDeleteLoanContact: (LoanContactUiItem) -> Unit,
+    onRecordLoanPayment: (LoanUiItem, Long, String) -> Unit,
+    onDeleteLoan: (LoanUiItem) -> Unit,
+    onSaveExchangeRate: (String, String, String) -> Unit,
+    onDeleteExchangeRate: (ExchangeRateUiItem) -> Unit,
+    onAddSavingsGoal: (String, String, Long) -> Unit,
+    onContributeSavingsGoal: (SavingsGoalUiItem, Long, String?) -> Unit,
+    onDeleteSavingsGoal: (SavingsGoalUiItem) -> Unit,
+    onAddSchedule: (LedgerScheduleEntity) -> Unit,
+    onToggleSchedule: (ScheduledUiItem) -> Unit,
+    onRunScheduleNow: (ScheduledUiItem) -> Unit,
+    onDeleteSchedule: (ScheduledUiItem) -> Unit,
+    onAddTemplate: (LedgerTemplateEntity) -> Unit,
+    onUseTemplate: (TemplateUiItem) -> Unit,
+    onDeleteTemplate: (TemplateUiItem) -> Unit,
+) {
+    val categoryNodes = remember(snapshot.categories) {
+        snapshot.categories.associate {
+            it.id to CategoryNode(it.id, it.name, it.parentId, it.includeInTotals, it.isArchived)
+        }
+    }
+    val categoryItems = remember(snapshot.categories, categoryNodes) {
+        snapshot.categories.map {
+            CategoryUiItem(it.id, it.name, LedgerCategories.path(it.id, categoryNodes), it.includeInTotals, it.isArchived)
+        }
+    }
+    when (destination) {
+        MoreDestination.SAVINGS_GOALS -> {
+            val goalItems = remember(snapshot.savingsGoals) {
+                snapshot.savingsGoals.map { SavingsGoalUiItem(it.id, it.name, it.currency, it.targetMinor, it.savedMinor) }
+            }
+            SavingsGoalsScreen(goalItems, snapshot, balancesHidden, onAddSavingsGoal, onContributeSavingsGoal, onDeleteSavingsGoal)
+        }
+        MoreDestination.SCHEDULED -> {
+            val scheduleItems = remember(snapshot.schedules, accountsById) {
+                snapshot.schedules.map { s ->
+                    val acc = accountsById[s.accountId]
+                    val dateText = java.time.LocalDate.of(s.nextYear, s.nextMonth, s.nextDay).toString()
+                    ScheduledUiItem(s.id, s.accountId, acc?.name ?: "Account", acc?.currency ?: "USD", s.amountMinor, s.isExpense, s.note, s.frequency, dateText, s.isEnabled)
+                }
+            }
+            ScheduledScreen(scheduleItems, snapshot.accounts.filter { !it.isArchived }, balancesHidden, onAddSchedule, onToggleSchedule, onRunScheduleNow, onDeleteSchedule)
+        }
+        MoreDestination.TEMPLATES -> {
+            val templateItems = remember(snapshot.templates, accountsById) {
+                snapshot.templates.map { t ->
+                    val acc = accountsById[t.accountId]
+                    TemplateUiItem(t.id, t.name, t.accountId, acc?.name ?: "Account", acc?.currency ?: "USD", t.amountMinor, t.isExpense, t.note)
+                }
+            }
+            TemplatesScreen(templateItems, snapshot.accounts.filter { !it.isArchived }, balancesHidden, onAddTemplate, onUseTemplate, onDeleteTemplate)
+        }
+        MoreDestination.IMPORT_BACKUP -> {
+            ImportBackupScreen(snapshot, onImportBackupJson)
+        }
+        MoreDestination.CATEGORIES -> CategoriesScreen(categoryItems, onAddCategory, onToggleCategoryInclude, onDeleteCategory)
+        MoreDestination.BUDGETS -> {
+            var selected by rememberSaveable { mutableStateOf(YearMonth.now().toString()) }
+            val month = YearMonth.parse(selected)
+            val items = remember(snapshot, month) { snapshot.monthlyBudgets(month.monthKey(), accountsById, categoryNodes) }
+            BudgetsScreen(items, categoryItems, balancesHidden, month, { selected = it.toString() }, onAddBudget, onDeleteBudget)
+        }
+        MoreDestination.LOANS -> {
+            val loanItems = remember(snapshot.loans) {
+                snapshot.loans.map { LoanUiItem(it.id, it.personName, it.currency, it.isLent, it.principalMinor, it.settledMinor) }
+            }
+            val contactItems = remember(snapshot.loanContacts) {
+                snapshot.loanContacts.map { LoanContactUiItem(it.id, it.name) }
+            }
+            LoansScreen(loanItems, contactItems, snapshot, balancesHidden, onOpenAddLoan, onAddLoanContact, onDeleteLoanContact, onRecordLoanPayment, onDeleteLoan)
+        }
+        MoreDestination.EXCHANGE_RATES -> {
+            val rateItems = remember(snapshot.exchangeRates) {
+                snapshot.exchangeRates.map { ExchangeRateUiItem(it.id, it.baseCurrency, it.quoteCurrency, it.rateText) }
+            }
+            ExchangeRatesScreen(rateItems, onSaveExchangeRate, onDeleteExchangeRate)
+        }
+        MoreDestination.METRICS -> {
+            MetricsScreen(snapshot.accounts, snapshot.entries, balances, categoryNodes, balancesHidden)
+        }
+    }
+}
+
+@Composable
+private fun MoreTab(
+    appearanceMode: AppearanceMode,
+    appLockEnabled: Boolean,
+    onSetAppearance: (AppearanceMode) -> Unit,
+    onOpenAppLock: () -> Unit,
+    onOpenDestination: (MoreDestination) -> Unit,
+) {
+    val colors = LocalLedgerColors.current
+    LedgerCard {
+        Text("Appearance", color = colors.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (mode in AppearanceMode.entries) {
+                FilterChip(appearanceMode == mode, { onSetAppearance(mode) }, { Text(mode.label) })
+            }
+        }
+    }
+    MoreInteractiveSection(
+        "Planning",
+        listOf(
+            "Savings goals" to MoreDestination.SAVINGS_GOALS,
+            "Loans" to MoreDestination.LOANS,
+            "Budgets" to MoreDestination.BUDGETS,
+            "Scheduled & subscriptions" to MoreDestination.SCHEDULED,
+        ),
+        onOpenDestination,
+    )
+    MoreInteractiveSection("Insights", listOf("Metrics" to MoreDestination.METRICS), onOpenDestination)
+    MoreInteractiveSection(
+        "Management",
+        listOf(
+            "Templates" to MoreDestination.TEMPLATES,
+            "Categories" to MoreDestination.CATEGORIES,
+            "Exchange rates" to MoreDestination.EXCHANGE_RATES,
+            "Import & Backup" to MoreDestination.IMPORT_BACKUP,
+        ),
+        onOpenDestination,
+    )
+    LedgerCard {
+        Row(
+            Modifier.fillMaxWidth().clickable { onOpenAppLock() }.padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("App lock (PIN)", color = colors.textPrimary, fontWeight = FontWeight.Medium)
+            Text(if (appLockEnabled) "Enabled" else "Off", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(6.dp))
+        HorizontalDivider(color = colors.divider)
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Storage", color = colors.textPrimary, fontWeight = FontWeight.Medium)
+            Text("Local Room v5 (offline)", color = colors.textSecondary, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun MoreInteractiveSection(
+    title: String,
+    items: List<Pair<String, MoreDestination?>>,
+    onOpen: (MoreDestination) -> Unit,
+) {
+    val colors = LocalLedgerColors.current
+    LedgerCard {
+        Text(title, color = colors.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(4.dp))
+        items.forEachIndexed { index, (label, destination) ->
+            if (index > 0) HorizontalDivider(color = colors.divider)
+            val rowModifier = if (destination != null) {
+                Modifier.fillMaxWidth().clickable { onOpen(destination) }.padding(vertical = 10.dp)
+            } else {
+                Modifier.fillMaxWidth().padding(vertical = 10.dp)
+            }
+            Row(rowModifier, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(label, color = colors.textPrimary, fontSize = 15.sp)
+                Text(
+                    if (destination != null) "Open" else "Planned",
+                    color = if (destination != null) colors.accent else colors.textSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = if (destination != null) FontWeight.SemiBold else FontWeight.Normal,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyLedgerCard(onAddAccount: () -> Unit) {
+    val colors = LocalLedgerColors.current
+    LedgerCard {
+        Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Start with your first account", color = colors.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Add a cash or bank account in USD, EUR, or LBP to track balances offline.",
+                color = colors.textSecondary,
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = onAddAccount,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
+            ) { Text("Add your first account") }
+        }
+    }
+}
+
+private fun currencyName(code: String): String = when (code) {
+    "USD" -> "US Dollar"
+    "EUR" -> "Euro"
+    "LBP" -> "Lebanese Pound"
+    else -> code
+}

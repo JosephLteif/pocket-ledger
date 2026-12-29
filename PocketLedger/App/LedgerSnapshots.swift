@@ -1,4 +1,7 @@
 import Foundation
+#if DEBUG && os(iOS)
+import LedgerShared
+#endif
 
 enum FinanceAttentionDestination: Hashable {
     case uncategorizedTransactions
@@ -461,10 +464,28 @@ struct DashboardSnapshot {
         var categoryCounts: [UUID: Int] = [:]
         var monthIncome: [LedgerCurrency: Int64] = [:]
         var monthTransactionCount = 0
+        #if DEBUG && os(iOS)
+        var flows: [CashFlowMovement] = []
+        #endif
         for transaction in index.sortedTransactions where month.map({
             transaction.date >= $0.start && transaction.date < $0.end
         }) == true {
             monthTransactionCount += 1
+            #if DEBUG && os(iOS)
+            for currency in LedgerCurrency.allCases {
+                let amount: Int64
+                switch transaction.kind {
+                case .expense:
+                    amount = index.expenseAmountsByCategory(transaction, currency: currency).values.reduce(0, +)
+                case .income, .transfer:
+                    amount = index.movementTotal(transaction.inflows, currency: currency, exchangeRate: transaction.exchangeRate)
+                }
+                flows.append(CashFlowMovement(
+                    currency: currency.rawValue, minorUnits: amount, isOutflow: transaction.kind == .expense,
+                    isTransfer: transaction.kind == .transfer, includeInTotals: true
+                ))
+            }
+            #endif
             if transaction.kind == .income {
                 for currency in LedgerCurrency.allCases {
                     monthIncome[currency, default: 0] += index.movementTotal(
@@ -481,6 +502,20 @@ struct DashboardSnapshot {
             }
         }
 
+        let monthExpenses = index.monthlyExpenseTotals(for: date, calendar: calendar)
+        #if DEBUG && os(iOS)
+        let summaries = LedgerSummary.shared.cashFlowByCurrency(movements: flows)
+        for currency in LedgerCurrency.allCases {
+            let income = monthIncome[currency, default: 0]
+            let expenses = monthExpenses[currency, default: 0]
+            if let summary = summaries[currency.rawValue] as? CurrencyCashFlow {
+                assert(summary.incomeMinorUnits == income && summary.expenseMinorUnits == expenses
+                    && summary.netMinorUnits == income - expenses, "Shared cash flow differs from Swift")
+            } else {
+                assert(income == 0 && expenses == 0, "Shared cash flow is missing")
+            }
+        }
+        #endif
         return DashboardSnapshot(
             attentionItems: attentionItems,
             availableBalances: availableBalances,
@@ -488,7 +523,7 @@ struct DashboardSnapshot {
             includedAccountCount: includedAccountCount,
             excludedAccountCount: activeAccounts.count - includedAccountCount,
             monthIncome: monthIncome,
-            monthExpenses: index.monthlyExpenseTotals(for: date, calendar: calendar),
+            monthExpenses: monthExpenses,
             monthTransactionCount: monthTransactionCount,
             topCategoryID: categoryCounts.max { lhs, rhs in
                 if lhs.value != rhs.value { return lhs.value < rhs.value }

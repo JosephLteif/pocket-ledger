@@ -210,12 +210,20 @@ jobs:
           actual_ipa_count="$(find "$GITHUB_WORKSPACE" -maxdepth 1 -name 'PocketLedger-*-build-*.ipa' -type f | wc -l | tr -d '[:space:]')"
           test "$actual_ipa_count" = "$expected_ipa_count"
 
-      - name: Upload IPA files
+      - name: Upload normal IPA
         uses: actions/upload-artifact@v7
         with:
-          name: PocketLedger-build-${{ github.run_number }}
-          path: |
-            PocketLedger-*-build-*.ipa
+          name: PocketLedger-normal-build-${{ github.run_number }}
+          path: PocketLedger-normal-build-*.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload sandbox IPA
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_sandbox }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: PocketLedger-sandbox-build-${{ github.run_number }}
+          path: PocketLedger-sandbox-build-*.ipa
           if-no-files-found: error
           retention-days: 7
 

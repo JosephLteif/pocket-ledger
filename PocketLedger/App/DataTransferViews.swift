@@ -350,33 +350,6 @@ struct DataTransferView: View {
         .accessibilityElement(children: .combine)
     }
 
-    @ViewBuilder
-    private func invalidTransactionRow(_ issue: FinanceDataValidator.InvalidTransactionIssue) -> some View {
-        Button {
-            inspectingIssue = issue
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Transaction #\(issue.index + 1)")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(PocketLedgerTheme.textPrimary)
-                    Spacer()
-                    Text(issue.transaction.date.formatted(date: .abbreviated, time: .omitted))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Text(issue.transaction.note.isEmpty ? issue.transaction.kind.displayName : issue.transaction.note)
-                    .font(.subheadline)
-                    .foregroundStyle(PocketLedgerTheme.textPrimary)
-                    .lineLimit(1)
-                Text(issue.error.localizedDescription)
-                    .font(.caption)
-                    .foregroundStyle(PocketLedgerTheme.warning)
-            }
-            .padding(.vertical, 2)
-        }
-    }
-
     private var errorPresented: Binding<Bool> {
         Binding(
             get: { errorMessage != nil },

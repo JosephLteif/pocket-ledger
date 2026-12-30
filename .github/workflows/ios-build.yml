@@ -11,7 +11,7 @@ on:
       include_sandbox:
         description: Build and package the sandbox iPhone app
         required: false
-        default: false
+        default: true
         type: boolean
   push:
     tags:
@@ -96,7 +96,7 @@ jobs:
             build 2>&1 | tee "$RUNNER_TEMP/xcodebuild-normal.log"
 
       - name: Build sandbox iPhone app
-        if: ${{ inputs.include_sandbox }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_sandbox }}
         run: |
           set -o pipefail
           xcodebuild \
@@ -122,7 +122,7 @@ jobs:
 
       - name: Package and verify selected iPhone app IPAs
         env:
-          INCLUDE_SANDBOX: ${{ inputs.include_sandbox }}
+          INCLUDE_SANDBOX: ${{ github.event_name != 'workflow_dispatch' || inputs.include_sandbox }}
         run: |
           set -euo pipefail
 

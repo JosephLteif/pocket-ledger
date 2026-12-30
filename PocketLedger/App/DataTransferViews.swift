@@ -607,8 +607,24 @@ private struct BackupRestoreView: View {
     let candidate: BackupImportCandidate
 
     @Environment(\.dismiss) private var dismiss
+    @State private var workingData: FinanceData
     @State private var isShowingReplaceConfirmation = false
     @State private var errorMessage: String?
+    @State private var inspectingIssue: FinanceDataValidator.InvalidTransactionIssue?
+
+    init(store: LedgerStore, candidate: BackupImportCandidate) {
+        self.store = store
+        self.candidate = candidate
+        _workingData = State(initialValue: candidate.backup.data)
+    }
+
+    private var invalidTransactions: [FinanceDataValidator.InvalidTransactionIssue] {
+        FinanceDataValidator.invalidTransactions(in: workingData)
+    }
+
+    private var validationError: FinanceDataValidationError? {
+        FinanceDataValidator.validate(workingData)
+    }
 
     var body: some View {
         NavigationStack {
@@ -616,21 +632,61 @@ private struct BackupRestoreView: View {
                 Section("Backup") {
                     LabeledContent("File", value: candidate.fileName)
                     LabeledContent("Created", value: candidate.backup.exportedAt.formatted(.dateTime.month(.abbreviated).day().year().hour().minute()))
-                    LabeledContent("Accounts", value: "\(candidate.backup.data.accounts.count)")
-                    LabeledContent("Categories", value: "\(candidate.backup.data.categories.count)")
-                    LabeledContent("Transactions", value: "\(candidate.backup.data.transactions.count)")
-                    LabeledContent("Scheduled transactions", value: "\(candidate.backup.data.scheduledTransactions.count)")
-                    LabeledContent("Savings goals", value: "\(candidate.backup.data.savingsGoals.count)")
-                    LabeledContent("Exchange rates", value: "\(candidate.backup.data.exchangeRates.count)")
-                    LabeledContent("Metal purchases", value: "\(candidate.backup.data.accounts.reduce(0) { $0 + ($1.tracking?.metalPurchases.count ?? 0) })")
-                    LabeledContent("Metal sales", value: "\(candidate.backup.data.accounts.reduce(0) { $0 + ($1.tracking?.metalPurchases.reduce(0) { $0 + $1.sales.count } ?? 0) })")
-                    if !candidate.backup.data.attachments.isEmpty {
-                        LabeledContent("Attachments", value: "\(candidate.backup.data.attachments.count)")
-                        if candidate.attachmentFiles.count < candidate.backup.data.attachments.count {
+                    LabeledContent("Accounts", value: "\(workingData.accounts.count)")
+                    LabeledContent("Categories", value: "\(workingData.categories.count)")
+                    LabeledContent("Transactions", value: "\(workingData.transactions.count)")
+                    LabeledContent("Scheduled transactions", value: "\(workingData.scheduledTransactions.count)")
+                    LabeledContent("Savings goals", value: "\(workingData.savingsGoals.count)")
+                    LabeledContent("Exchange rates", value: "\(workingData.exchangeRates.count)")
+                    LabeledContent("Metal purchases", value: "\(workingData.accounts.reduce(0) { $0 + ($1.tracking?.metalPurchases.count ?? 0) })")
+                    LabeledContent("Metal sales", value: "\(workingData.accounts.reduce(0) { $0 + ($1.tracking?.metalPurchases.reduce(0) { $0 + $1.sales.count } ?? 0) })")
+                    if !workingData.attachments.isEmpty {
+                        LabeledContent("Attachments", value: "\(workingData.attachments.count)")
+                        if candidate.attachmentFiles.count < workingData.attachments.count {
                             Text("Some receipt files are missing from this backup. Those receipts will show as unavailable after restore.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
+                    }
+                }
+
+                if !invalidTransactions.isEmpty {
+                    Section {
+                        ForEach(invalidTransactions) { issue in
+                            Button {
+                                inspectingIssue = issue
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text("Transaction #\(issue.index + 1)")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(PocketLedgerTheme.textPrimary)
+                                        Spacer()
+                                        Text(issue.transaction.date.formatted(date: .abbreviated, time: .omitted))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Text(issue.transaction.note.isEmpty ? issue.transaction.kind.displayName : issue.transaction.note)
+                                        .font(.subheadline)
+                                        .foregroundStyle(PocketLedgerTheme.textPrimary)
+                                        .lineLimit(1)
+                                    Text(issue.error.localizedDescription)
+                                        .font(.caption)
+                                        .foregroundStyle(PocketLedgerTheme.expense)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                    } header: {
+                        Text("Invalid transactions (\(invalidTransactions.count))")
+                    } footer: {
+                        Text("Tap a transaction to inspect, edit, or remove it before restoring.")
+                    }
+                } else if let validationError {
+                    Section("Validation issue") {
+                        Text(validationError.localizedDescription)
+                            .font(.footnote)
+                            .foregroundStyle(PocketLedgerTheme.expense)
                     }
                 }
 
@@ -651,6 +707,20 @@ private struct BackupRestoreView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
+            }
+            .sheet(item: $inspectingIssue) { issue in
+                BackupTransactionRepairView(
+                    transactionIndex: issue.index,
+                    data: workingData,
+                    onSave: { updated in
+                        if let idx = workingData.transactions.firstIndex(where: { $0.id == updated.id }) {
+                            workingData.transactions[idx] = updated
+                        }
+                    },
+                    onDelete: { id in
+                        workingData.transactions.removeAll { $0.id == id }
+                    }
+                )
             }
             .confirmationDialog(
                 "Replace the current ledger?",
@@ -679,7 +749,7 @@ private struct BackupRestoreView: View {
 
     private func merge() {
         guard store.mergeData(
-            candidate.backup.data,
+            workingData,
             attachmentFiles: candidate.attachmentFiles
         ) else {
             errorMessage = store.lastActionStatus ?? "The backup could not be saved."
@@ -690,12 +760,241 @@ private struct BackupRestoreView: View {
 
     private func replace() {
         guard store.replaceData(
-            candidate.backup.data,
+            workingData,
             attachmentFiles: candidate.attachmentFiles
         ) else {
             errorMessage = store.lastActionStatus ?? "The backup could not be saved."
             return
         }
         dismiss()
+    }
+}
+
+@MainActor
+private struct BackupTransactionRepairView: View {
+    let transactionIndex: Int
+    let data: FinanceData
+    let onSave: (LedgerTransaction) -> Void
+    let onDelete: (UUID) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: LedgerTransaction
+    @State private var rateText: String
+    @State private var rateBase: LedgerCurrency
+    @State private var rateQuote: LedgerCurrency
+    @State private var hasExchangeRate: Bool
+    @State private var isShowingDeleteConfirm = false
+
+    init(
+        transactionIndex: Int,
+        data: FinanceData,
+        onSave: @escaping (LedgerTransaction) -> Void,
+        onDelete: @escaping (UUID) -> Void
+    ) {
+        self.transactionIndex = transactionIndex
+        self.data = data
+        self.onSave = onSave
+        self.onDelete = onDelete
+        let tx = data.transactions[transactionIndex]
+        _draft = State(initialValue: tx)
+        if let rate = tx.exchangeRate {
+            _hasExchangeRate = State(initialValue: true)
+            _rateBase = State(initialValue: rate.baseCurrency)
+            _rateQuote = State(initialValue: rate.quoteCurrency)
+            _rateText = State(initialValue: NSDecimalNumber(decimal: rate.quoteUnitsPerBaseUnit).stringValue)
+        } else {
+            _hasExchangeRate = State(initialValue: false)
+            _rateBase = State(initialValue: .usd)
+            _rateQuote = State(initialValue: .lbp)
+            _rateText = State(initialValue: "89500")
+        }
+    }
+
+    private var currentTransaction: LedgerTransaction {
+        var tx = draft
+        if hasExchangeRate,
+           rateBase != rateQuote,
+           let parsed = Decimal(string: rateText.trimmingCharacters(in: .whitespacesAndNewlines)),
+           parsed > 0 {
+            tx.exchangeRate = ExchangeRate(baseCurrency: rateBase, quoteCurrency: rateQuote, quoteUnitsPerBaseUnit: parsed)
+        } else if !hasExchangeRate {
+            tx.exchangeRate = nil
+        }
+        return tx
+    }
+
+    private var currentError: FinanceTransactionValidationError? {
+        FinanceTransactionValidator.validate(
+            currentTransaction,
+            in: data,
+            allowArchivedReferences: true
+        )
+    }
+
+    private func accountLabel(for id: UUID) -> String {
+        if let account = data.accounts.first(where: { $0.id == id }) {
+            return "\(account.name) (\(account.currency.rawValue))"
+        }
+        return "Missing account"
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Status") {
+                    if let currentError {
+                        Label(currentError.localizedDescription, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(PocketLedgerTheme.expense)
+                            .font(.footnote)
+                    } else {
+                        Label("Transaction is valid and ready to save.", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(PocketLedgerTheme.positive)
+                            .font(.footnote)
+                    }
+                }
+
+                Section("Details") {
+                    LabeledContent("Transaction #", value: "\(transactionIndex + 1)")
+                    LabeledContent("Date", value: draft.date.formatted(.dateTime.month(.abbreviated).day().year().hour().minute()))
+                    TextField("Note", text: $draft.note)
+                    Picker("Type", selection: $draft.kind) {
+                        ForEach(TransactionKind.allCases) { kind in
+                            Text(kind.displayName).tag(kind)
+                        }
+                    }
+                    Picker("Category", selection: $draft.categoryID) {
+                        Text("Uncategorized").tag(Optional<UUID>.none)
+                        ForEach(data.categories) { category in
+                            Text(category.name).tag(Optional(category.id))
+                        }
+                    }
+                }
+
+                Section("Outflows (\(draft.outflows.count))") {
+                    ForEach(draft.outflows.indices, id: \.self) { index in
+                        movementEditor(for: $draft.outflows[index], onRemove: { draft.outflows.remove(at: index) })
+                    }
+                    if let firstAccount = data.accounts.first {
+                        Button("Add outflow") {
+                            draft.outflows.append(MoneyMovement(accountID: firstAccount.id, money: Money(currency: firstAccount.currency, minorUnits: 100)))
+                        }
+                    }
+                }
+
+                Section("Inflows (\(draft.inflows.count))") {
+                    ForEach(draft.inflows.indices, id: \.self) { index in
+                        movementEditor(for: $draft.inflows[index], onRemove: { draft.inflows.remove(at: index) })
+                    }
+                    if let firstAccount = data.accounts.first {
+                        Button("Add inflow") {
+                            draft.inflows.append(MoneyMovement(accountID: firstAccount.id, money: Money(currency: firstAccount.currency, minorUnits: 100)))
+                        }
+                    }
+                }
+
+                Section("Exchange rate") {
+                    Toggle("Include exchange rate", isOn: $hasExchangeRate)
+                    if hasExchangeRate {
+                        Picker("Base currency", selection: $rateBase) {
+                            ForEach(LedgerCurrency.allCases) { c in Text(c.rawValue).tag(c) }
+                        }
+                        Picker("Quote currency", selection: $rateQuote) {
+                            ForEach(LedgerCurrency.allCases) { c in Text(c.rawValue).tag(c) }
+                        }
+                        TextField("1 \(rateBase.rawValue) in \(rateQuote.rawValue)", text: $rateText)
+                            .keyboardType(.decimalPad)
+                    }
+                }
+
+                if !draft.attachmentIDs.isEmpty {
+                    let validAttachmentIDs = Set(data.attachments.map(\.id))
+                    let missingCount = draft.attachmentIDs.filter { !validAttachmentIDs.contains($0) }.count
+                    if missingCount > 0 {
+                        Section("Attachments") {
+                            Button("Remove \(missingCount) missing attachment reference(s)") {
+                                draft.attachmentIDs.removeAll { !validAttachmentIDs.contains($0) }
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    Button("Remove transaction from backup", role: .destructive) {
+                        isShowingDeleteConfirm = true
+                    }
+                }
+            }
+            .pocketListSurface()
+            .navigationTitle("Inspect #\(transactionIndex + 1)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Apply") {
+                        onSave(currentTransaction)
+                        dismiss()
+                    }
+                }
+            }
+            .confirmationDialog(
+                "Remove transaction #\(transactionIndex + 1) from this restore?",
+                isPresented: $isShowingDeleteConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Remove transaction", role: .destructive) {
+                    onDelete(draft.id)
+                    dismiss()
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func movementEditor(for movement: Binding<MoneyMovement>, onRemove: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("Account", selection: movement.accountID) {
+                if !data.accounts.contains(where: { $0.id == movement.wrappedValue.accountID }) {
+                    Text(accountLabel(for: movement.wrappedValue.accountID)).tag(movement.wrappedValue.accountID)
+                }
+                ForEach(data.accounts) { account in
+                    Text("\(account.name) (\(account.currency.rawValue))").tag(account.id)
+                }
+            }
+            HStack {
+                Picker("Currency", selection: Binding(
+                    get: { movement.wrappedValue.money.currency },
+                    set: { newCurrency in
+                        movement.wrappedValue.money = Money(currency: newCurrency, minorUnits: movement.wrappedValue.money.minorUnits)
+                    }
+                )) {
+                    ForEach(LedgerCurrency.allCases) { c in Text(c.rawValue).tag(c) }
+                }
+                .labelsHidden()
+                TextField(
+                    "Amount",
+                    text: Binding(
+                        get: {
+                            let m = movement.wrappedValue.money
+                            return NSDecimalNumber(decimal: Decimal(m.minorUnits) / Decimal(m.currency.minorUnitScale)).stringValue
+                        },
+                        set: { text in
+                            if let parsed = Money.parse(text, currency: movement.wrappedValue.money.currency) {
+                                movement.wrappedValue.money = parsed
+                            }
+                        }
+                    )
+                )
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                Button(role: .destructive, action: onRemove) {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .padding(.vertical, 2)
     }
 }

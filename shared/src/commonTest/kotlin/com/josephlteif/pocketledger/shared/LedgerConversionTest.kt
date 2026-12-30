@@ -32,4 +32,17 @@ class LedgerConversionTest {
         assertNull(LedgerConversion.convertMinorUnits(1_250L, "USD", "EUR", ExchangeRateSpec("USD", "EUR", "-1.1")))
         assertNull(LedgerConversion.convertMinorUnits(1_250L, "CAD", "USD", ExchangeRateSpec("CAD", "USD", "0.75")))
     }
+
+    @Test
+    fun handlesHighPrecisionDecimalsScientificNotationAndLargeLbpAmounts() {
+        val highPrecision = ExchangeRateSpec("LBP", "USD", "0.00001117318435754189944134078212290503")
+        assertEquals(1_000L, LedgerConversion.convertMinorUnits(895_000L, "LBP", "USD", highPrecision))
+        assertEquals(895_000L, LedgerConversion.convertMinorUnits(1_000L, "USD", "LBP", highPrecision))
+
+        val scientific = ExchangeRateSpec("LBP", "USD", "1.11731843575419e-05")
+        assertEquals(1_000L, LedgerConversion.convertMinorUnits(895_000L, "LBP", "USD", scientific))
+
+        val largeLbp = 1_500_000_000L
+        assertEquals(1_675_978L, LedgerConversion.convertMinorUnits(largeLbp, "LBP", "USD", highPrecision))
+    }
 }

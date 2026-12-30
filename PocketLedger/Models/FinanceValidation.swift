@@ -624,6 +624,30 @@ enum FinanceDataValidator {
         return nil
     }
 
+    struct InvalidTransactionIssue: Identifiable, Equatable {
+        let index: Int
+        let transaction: LedgerTransaction
+        let error: FinanceTransactionValidationError
+
+        var id: UUID { transaction.id }
+    }
+
+    static func invalidTransactions(
+        in data: FinanceData,
+        allowArchivedReferences: Bool = true
+    ) -> [InvalidTransactionIssue] {
+        data.transactions.enumerated().compactMap { index, transaction in
+            guard let error = FinanceTransactionValidator.validate(
+                transaction,
+                in: data,
+                allowArchivedReferences: allowArchivedReferences
+            ) else {
+                return nil
+            }
+            return InvalidTransactionIssue(index: index, transaction: transaction, error: error)
+        }
+    }
+
     private static func hasDuplicateIDs(_ ids: [UUID]) -> Bool {
         Set(ids).count != ids.count
     }

@@ -62,36 +62,69 @@ object LedgerConversion {
         val reducedValue = value / g2
         reducedDen /= g2
 
-        val product = checkedMultiply(reducedValue, reducedMul) ?: return null
-        val quotient = product / reducedDen
-        val remainder = product % reducedDen
-        val absRemainder = abs(remainder)
-        val roundUp = absRemainder >= reducedDen - absRemainder && absRemainder > 0L
-        return when {
-            !roundUp -> quotient
-            remainder > 0L -> if (quotient == Long.MAX_VALUE) null else quotient + 1L
-            else -> if (quotient == Long.MIN_VALUE) null else quotient - 1L
+        val product = checkedMultiply(reducedValue, reducedMul)
+        if (product != null) {
+            val quotient = product / reducedDen
+            val remainder = product % reducedDen
+            val absRemainder = abs(remainder)
+            val roundUp = absRemainder >= reducedDen - absRemainder && absRemainder > 0L
+            return when {
+                !roundUp -> quotient
+                remainder > 0L -> if (quotient == Long.MAX_VALUE) null else quotient + 1L
+                else -> if (quotient == Long.MIN_VALUE) null else quotient - 1L
+            }
         }
+        return mulDivDoubleFallback(reducedValue, reducedMul, reducedDen)
+    }
+
+    private fun mulDivDoubleFallback(value: Long, mul: Long, den: Long): Long? {
+        val result = (value.toDouble() * mul.toDouble()) / den.toDouble()
+        if (!result.isFinite()) return null
+        val rounded = if (result >= 0.0) kotlin.math.floor(result + 0.5) else kotlin.math.ceil(result - 0.5)
+        if (rounded < Long.MIN_VALUE.toDouble() || rounded > Long.MAX_VALUE.toDouble()) return null
+        return rounded.toLong()
     }
 
     private fun parsePositiveDecimal(raw: String): Pair<Long, Long>? {
         val input = raw.trim()
         if (input.isEmpty() || input.startsWith('-')) return null
         val unsigned = if (input.startsWith('+')) input.drop(1) else input
-        val whole = unsigned.substringBefore('.')
-        val fraction = unsigned.substringAfter('.', "")
-        if ('.' in unsigned && fraction.isEmpty()) return null
+        val expIdx = unsigned.indexOfFirst { it == 'e' || it == 'E' }
+        val mantissa = if (expIdx >= 0) unsigned.substring(0, expIdx) else unsigned
+        val exponent = if (expIdx >= 0) unsigned.substring(expIdx + 1).toIntOrNull() ?: return null else 0
+
+        val whole = mantissa.substringBefore('.')
+        val fraction = mantissa.substringAfter('.', "")
+        if ('.' in mantissa && fraction.isEmpty()) return null
         if ((whole.isEmpty() && fraction.isEmpty()) ||
             whole.any { it !in '0'..'9' } ||
             fraction.any { it !in '0'..'9' }
         ) return null
 
-        val digits = (whole + fraction).trimStart('0')
-        if (digits.isEmpty()) return null
-        val numerator = digits.toLongOrNull() ?: return null
+        val rawDigits = (whole + fraction).trimStart('0')
+        if (rawDigits.isEmpty()) return null
+        var scale10 = exponent - fraction.length
+        var sigDigits = rawDigits
+        val maxDigits = 14
+        val excessPrecision = maxOf(sigDigits.length - maxDigits, -scale10 - 16)
+        if (excessPrecision > 0) {
+            if (excessPrecision >= sigDigits.length) return null
+            val keep = sigDigits.length - excessPrecision
+            val roundUp = sigDigits[keep] >= '5'
+            val base = sigDigits.substring(0, keep).toLong() + if (roundUp) 1L else 0L
+            sigDigits = base.toString()
+            scale10 += excessPrecision
+        }
+        while (sigDigits.length > 1 && sigDigits.endsWith('0')) {
+            sigDigits = sigDigits.dropLast(1)
+            scale10 += 1
+        }
+        var numerator = sigDigits.toLongOrNull() ?: return null
         var denominator = 1L
-        repeat(fraction.length) {
-            denominator = checkedMultiply(denominator, 10L) ?: return null
+        if (scale10 > 0) {
+            repeat(scale10) { numerator = checkedMultiply(numerator, 10L) ?: return null }
+        } else if (scale10 < 0) {
+            repeat(-scale10) { denominator = checkedMultiply(denominator, 10L) ?: return null }
         }
         val divisor = gcd(numerator, denominator)
         return (numerator / divisor) to (denominator / divisor)

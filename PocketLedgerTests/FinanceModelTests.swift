@@ -637,9 +637,15 @@ final class FinanceModelTests: XCTestCase {
         XCTAssertEqual(index.budgetSpent(budget, interval: month).minorUnits, 8_000)
         XCTAssertEqual(financeBudgetSpent(budget, in: restored, interval: month).minorUnits, 8_000)
 
+        var fullyLent = restored
+        fullyLent.transactions[0].inflows = [
+            MoneyMovement(accountID: cash.id, money: Money(currency: .usd, minorUnits: 8_000))
+        ]
+        XCTAssertNil(FinanceDataValidator.validate(fullyLent))
+
         var invalid = restored
         invalid.transactions[0].inflows = [
-            MoneyMovement(accountID: cash.id, money: Money(currency: .usd, minorUnits: 8_000))
+            MoneyMovement(accountID: cash.id, money: Money(currency: .usd, minorUnits: 8_001))
         ]
         XCTAssertNotNil(FinanceDataValidator.validate(invalid))
     }

@@ -123,8 +123,100 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         private set
     var enabledHomeWidgets by mutableStateOf(loadHomeWidgets())
         private set
+    var setupCompleted by mutableStateOf(prefs.getBoolean("setup_completed", false))
+        private set
 
     init { load() }
+
+    fun completeSetupWizard() {
+        setupCompleted = true
+        prefs.edit().putBoolean("setup_completed", true).apply()
+    }
+
+    fun createFirstLedgerFromSetup(draft: SetupAccountDraft) {
+        val current = snapshot ?: return
+        if (busy) return
+        val account = LedgerAccount(
+            id = UUID.randomUUID().toString(),
+            name = draft.name,
+            currency = draft.currency,
+            openingMinor = draft.openingMinor,
+            type = draft.type,
+        )
+        val starterCategories = if (draft.addStarterCategories) {
+            StarterCategoryNames.map { name -> LedgerCategoryEntity(UUID.randomUUID().toString(), name) }
+        } else emptyList()
+        completeSetupWizard()
+        commit(current.copy(accounts = current.accounts + account, categories = current.categories + starterCategories)) {
+            database.withTransaction {
+                database.ledger().insert(account)
+                starterCategories.forEach { database.ledger().insert(it) }
+            }
+        }
+    }
+
+    fun saveScannedBillExpense(account: LedgerAccount, amountMinor: Long, note: String, categoryId: String?) {
+        val current = snapshot ?: return
+        if (busy || amountMinor <= 0L) return
+        val entry = LedgerEntry(
+            id = UUID.randomUUID().toString(),
+            accountId = account.id,
+            amountMinor = amountMinor,
+            isExpense = true,
+            note = note.trim().ifEmpty { "Scanned bill" },
+            createdAt = System.currentTimeMillis(),
+            categoryId = categoryId,
+        )
+        commit(current.copy(entries = listOf(entry) + current.entries)) {
+            database.ledger().insert(entry)
+        }
+    }
+
+    suspend fun importStatementRows(rows: List<PreparedImportRow>, createMissingCategories: Boolean): String {
+        val current = snapshot ?: return "Ledger is not loaded."
+        if (rows.isEmpty()) return "No rows to import."
+        return try {
+            val existingByName = current.categories.associateBy { it.name.trim().lowercase(java.util.Locale.ROOT) }.toMutableMap()
+            val newCategories = mutableListOf<LedgerCategoryEntity>()
+            val newEntries = rows.mapNotNull { row ->
+                val accountId = row.accountId ?: return@mapNotNull null
+                val catName = row.categoryName?.trim().orEmpty()
+                val categoryId = if (catName.isEmpty()) null else {
+                    val key = catName.lowercase(java.util.Locale.ROOT)
+                    existingByName[key]?.id ?: if (createMissingCategories) {
+                        LedgerCategoryEntity(UUID.randomUUID().toString(), catName).also { created ->
+                            existingByName[key] = created
+                            newCategories += created
+                        }.id
+                    } else null
+                }
+                LedgerEntry(
+                    id = UUID.randomUUID().toString(),
+                    accountId = accountId,
+                    amountMinor = row.amountMinor,
+                    isExpense = row.isExpense,
+                    note = row.note,
+                    createdAt = row.createdAtMillis,
+                    categoryId = categoryId,
+                )
+            }
+            withContext(Dispatchers.IO) {
+                database.withTransaction {
+                    newCategories.forEach { database.ledger().insert(it) }
+                    newEntries.forEach { database.ledger().insert(it) }
+                }
+            }
+            snapshot = current.copy(
+                categories = current.categories + newCategories,
+                entries = (newEntries + current.entries).sortedByDescending { it.createdAt },
+            )
+            "Imported ${newEntries.size} entries."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            "Could not import statement rows."
+        }
+    }
 
     private fun loadHomeWidgets(): List<HomeWidget> {
         val raw = prefs.getString("home_widgets_v2", null) ?: return DefaultHomeWidgets
@@ -1756,6 +1848,13 @@ class MainActivity : FragmentActivity() {
                             onRealizeInvestmentGainLoss = model::realizeInvestmentGainLoss,
                             onRecordOtherAssetSale = model::recordOtherAssetSale,
                         )
+                        if (!model.isLocked && LedgerSetupLogic.shouldShowSetupWizard(ledger, model.setupCompleted)) {
+                            SetupWizardScreen(
+                                onCreateFirstLedger = model::createFirstLedgerFromSetup,
+                                onOpenImportBackup = model::completeSetupWizard,
+                                onSkip = model::completeSetupWizard,
+                            )
+                        } else {
                         LedgerScreen(
                             snapshot = ledger,
                             balances = ledger.balances,
@@ -1772,6 +1871,8 @@ class MainActivity : FragmentActivity() {
                             loanActions = loanActions,
                             onImportBackupJson = model::importBackupJson,
                             onMergeBackupJson = model::mergeBackupJson,
+                            onImportStatementRows = model::importStatementRows,
+                            onSaveScannedBill = model::saveScannedBillExpense,
                             onEraseLedger = model::eraseLedgerData,
                             onUndoDelete = model::undoDelete,
                             onDismissUndo = model::dismissUndo,
@@ -1803,6 +1904,7 @@ class MainActivity : FragmentActivity() {
                             onBulkDeleteEntries = model::bulkDeleteEntries,
                             onBulkSetCategory = model::bulkSetCategory,
                         )
+                        }
                         model.editor?.let { form ->
                             when (form.mode) {
                                 EditorMode.ACCOUNT, EditorMode.EDIT_ACCOUNT, EditorMode.PHYSICAL_ASSET -> {

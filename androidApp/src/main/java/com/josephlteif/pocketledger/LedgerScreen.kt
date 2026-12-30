@@ -119,6 +119,8 @@ fun LedgerScreen(
     loanActions: LoanActions,
     onImportBackupJson: suspend (String) -> String,
     onMergeBackupJson: suspend (String) -> String = onImportBackupJson,
+    onImportStatementRows: suspend (List<PreparedImportRow>, Boolean) -> String = { _, _ -> "Statement import unavailable." },
+    onSaveScannedBill: (LedgerAccount, Long, String, String?) -> Unit = { _, _, _, _ -> },
     onEraseLedger: () -> Unit,
     onUndoDelete: () -> Unit,
     onDismissUndo: () -> Unit,
@@ -159,6 +161,7 @@ fun LedgerScreen(
     var showAddMenu by remember { mutableStateOf(false) }
     var showAppLockDialog by remember { mutableStateOf(false) }
     var showCustomizeHome by remember { mutableStateOf(false) }
+    var showBillScanner by remember { mutableStateOf(false) }
 
     val accountsById = remember(accounts) { accounts.associateBy { it.id } }
     val activeAccounts = remember(accounts) { accounts.filter { !it.isArchived } }
@@ -226,6 +229,10 @@ fun LedgerScreen(
                                 onAction = { mode ->
                                     showAddMenu = false
                                     onOpenEditor(Editor(mode, activeAccounts.firstOrNull()))
+                                },
+                                onScanBill = {
+                                    showAddMenu = false
+                                    showBillScanner = true
                                 },
                             )
                         }
@@ -298,6 +305,7 @@ fun LedgerScreen(
                     onOpenAppLock = { showAppLockDialog = true },
                     onImportBackupJson = onImportBackupJson,
                     onMergeBackupJson = onMergeBackupJson,
+                    onImportStatementRows = onImportStatementRows,
                     onEraseLedger = onEraseLedger,
                     onAddCategory = onAddCategory,
                     onSaveCategory = onSaveCategory,
@@ -384,6 +392,14 @@ fun LedgerScreen(
             onUpdate = onUpdateHomeWidgets,
         )
     }
+    if (showBillScanner) {
+        BillScannerSheet(
+            accounts = accounts,
+            categories = snapshot.categories,
+            onDismiss = { showBillScanner = false },
+            onSaveExpense = onSaveScannedBill,
+        )
+    }
     if (showAppLockDialog) {
         AppLockSettingsDialog(
             isEnabled = appLockEnabled,
@@ -404,11 +420,13 @@ private fun AddActionMenu(
     hasTransferPair: Boolean,
     onDismiss: () -> Unit,
     onAction: (EditorMode) -> Unit,
+    onScanBill: () -> Unit = {},
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = LocalLedgerColors.current.surface) {
         if (hasAccounts) {
             DropdownMenuItem(text = { Text("Add expense") }, onClick = { onAction(EditorMode.EXPENSE) })
             DropdownMenuItem(text = { Text("Add income") }, onClick = { onAction(EditorMode.INCOME) })
+            DropdownMenuItem(text = { Text("Scan / parse bill") }, onClick = onScanBill)
         }
         if (hasTransferPair) {
             DropdownMenuItem(text = { Text("Add transfer") }, onClick = { onAction(EditorMode.TRANSFER) })
@@ -1528,6 +1546,7 @@ private fun MoreSubscreen(
     onOpenAppLock: () -> Unit,
     onImportBackupJson: suspend (String) -> String,
     onMergeBackupJson: suspend (String) -> String = onImportBackupJson,
+    onImportStatementRows: suspend (List<PreparedImportRow>, Boolean) -> String = { _, _ -> "Statement import unavailable." },
     onEraseLedger: () -> Unit,
     onAddCategory: (String, String?, Boolean) -> Unit,
     onSaveCategory: (String?, String, String?, Boolean, String) -> Unit,
@@ -1612,7 +1631,7 @@ private fun MoreSubscreen(
             )
         }
         MoreDestination.IMPORT_BACKUP -> {
-            ImportBackupScreen(snapshot, onImportBackupJson, onMergeBackupJson, onEraseLedger)
+            ImportBackupScreen(snapshot, onImportBackupJson, onMergeBackupJson, onEraseLedger, onImportStatementRows)
         }
         MoreDestination.CATEGORIES -> CategoriesMainScreen(
             categories = snapshot.categories,

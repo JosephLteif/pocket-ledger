@@ -34,7 +34,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 
-private fun ContentResolver.readDocument(uri: Uri, limit: Int): ByteArray {
+internal fun ContentResolver.readDocument(uri: Uri, limit: Int): ByteArray {
     require(uri.scheme == ContentResolver.SCHEME_CONTENT)
     val bytes = ByteArrayOutputStream()
     requireNotNull(openInputStream(uri)).use { input ->
@@ -140,6 +140,7 @@ fun ImportBackupScreen(
     onImportJson: suspend (String) -> String,
     onMergeJson: suspend (String) -> String = onImportJson,
     onEraseLedger: () -> Unit = {},
+    onImportStatementRows: suspend (List<PreparedImportRow>, Boolean) -> String = { _, _ -> "Statement import unavailable." },
 ) {
     val colors = LocalLedgerColors.current
     val resolver = LocalContext.current.contentResolver
@@ -149,6 +150,7 @@ fun ImportBackupScreen(
     var pendingRestore by remember { mutableStateOf<Pair<String, LedgerSnapshot>?>(null) }
     var restoreAsMerge by remember { mutableStateOf(false) }
     var confirmEraseStep by remember { mutableStateOf(0) }
+    var showStatementImport by remember { mutableStateOf(false) }
 
     val save = documentLauncher(CreateDocument("application/json")) { uri ->
         scope.launch {
@@ -251,6 +253,19 @@ fun ImportBackupScreen(
                 Text(if (snapshot.isEmptyForImport()) "Choose backup file" else "Merge backup file")
             }
         }
+        LedgerCard {
+            Text("Import CSV / XLSX statement", color = colors.textPrimary, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            androidx.compose.foundation.layout.Spacer(Modifier.height(4.dp))
+            Text(
+                "Map columns from a CSV or Excel (.xlsx) statement, detect duplicates, and review rows before importing.",
+                color = colors.textSecondary,
+                fontSize = 13.sp,
+            )
+            androidx.compose.foundation.layout.Spacer(Modifier.height(10.dp))
+            OutlinedButton(onClick = { showStatementImport = true }, enabled = !busy) {
+                Text("Open statement import wizard")
+            }
+        }
         if (!snapshot.isEmptyForImport()) {
             LedgerCard {
                 Text("Erase ledger data", color = colors.expense, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
@@ -271,6 +286,18 @@ fun ImportBackupScreen(
         } else if (status.isNotEmpty()) {
             LedgerCard { Text(status, color = colors.textPrimary, fontSize = 13.sp) }
         }
+    }
+
+    if (showStatementImport) {
+        StatementImportWizardSheet(
+            snapshot = snapshot,
+            onDismiss = { showStatementImport = false },
+            onCommitImport = { rows, createCategories ->
+                val result = onImportStatementRows(rows, createCategories)
+                status = result
+                result
+            },
+        )
     }
 
     pendingRestore?.let { (json, preview) ->

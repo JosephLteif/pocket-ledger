@@ -538,8 +538,8 @@ private fun HomeTab(
                 onSeeAll = onSeeAllTransactions,
             )
             HomeWidget.PHYSICAL_ASSETS -> PhysicalAssetGainCard(
+                snapshot = snapshot,
                 accounts = activeAccounts,
-                balances = balances,
                 balancesHidden = balancesHidden,
                 onOpenAccount = onOpenAccount,
             )
@@ -811,50 +811,34 @@ private fun StorageStatusHomeCard() {
 
 @Composable
 private fun PhysicalAssetGainCard(
+    snapshot: LedgerSnapshot,
     accounts: List<LedgerAccount>,
-    balances: Map<String, Long>,
     balancesHidden: Boolean,
     onOpenAccount: (LedgerAccount) -> Unit,
 ) {
-    val colors = LocalLedgerColors.current
     val assets = remember(accounts) { accounts.filter { it.type == "physicalAsset" } }
     if (assets.isEmpty()) return
-    LedgerCard {
-        Text("Physical asset gains", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Text("Gold and silver valuation vs cost basis", color = colors.textSecondary, fontSize = 12.sp)
-        Spacer(Modifier.height(6.dp))
-        assets.forEachIndexed { index, account ->
-            if (index > 0) HorizontalDivider(color = colors.divider)
-            val recorded = balances[account.id] ?: account.openingMinor
-            val valued = physicalAssetValuationMinor(account, recorded)
-            val gain = valued - recorded
-            val metalLabel = listOfNotNull(
-                account.metalType?.replaceFirstChar { it.uppercase() },
-                account.metalQuantity?.let { q -> "$q ${if (account.metalUnit == "ounce") "oz" else "g"}" },
-            ).joinToString(" · ")
-            Row(
-                Modifier.fillMaxWidth().clickable { onOpenAccount(account) }.padding(vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(account.name, color = colors.textPrimary, fontWeight = FontWeight.Medium)
-                    Text(metalLabel.ifBlank { "Physical asset" }, color = colors.textSecondary, fontSize = 12.sp)
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(formatCurrencyAmount(valued, account.currency, balancesHidden), color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
-                    val gainPrefix = if (gain >= 0) "+" else ""
-                    val gainColor = if (gain >= 0) colors.positive else colors.expense
-                    Text(
-                        if (balancesHidden) "••••" else "$gainPrefix${formatCurrencyAmount(gain, account.currency)}",
-                        color = gainColor,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
+    var selectedAccountId by rememberSaveable(assets.map { it.id }) { mutableStateOf(assets.first().id) }
+    val selectedAccount = assets.firstOrNull { it.id == selectedAccountId } ?: assets.first()
+
+    if (assets.size > 1) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            assets.forEach { acc ->
+                FilterChip(
+                    selected = acc.id == selectedAccount.id,
+                    onClick = { selectedAccountId = acc.id },
+                    label = { Text(acc.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                )
             }
         }
     }
+    PhysicalAssetGainHistoryCard(
+        account = selectedAccount,
+        snapshot = snapshot,
+        balancesHidden = balancesHidden,
+        showAccountHeader = true,
+        onOpenAccount = { onOpenAccount(selectedAccount) },
+    )
 }
 
 @Composable

@@ -225,12 +225,6 @@ fun PhysicalAssetTrackingSection(
             }
         }
     }
-    val metalChartPoints = remember(purchases, snapshot.metalSales, snapshot.metalPrices, account.id) {
-        buildMetalGainHistoryPoints(purchases, snapshot.metalSales, snapshot.metalPrices)
-    }
-    if (metalChartPoints.size >= 2) {
-        GainLossHistoryChart("Gain / loss history", metalChartPoints, account.currency, balancesHidden)
-    }
 
     if (purchases.isNotEmpty()) {
         LedgerSectionHeader("Purchases", "${purchases.size}")

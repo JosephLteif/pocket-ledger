@@ -238,6 +238,11 @@ fun AccountDetailContent(
     }
 
     if (account.type == "physicalAsset") {
+        PhysicalAssetGainHistoryCard(
+            account = account,
+            snapshot = snapshot,
+            balancesHidden = balancesHidden,
+        )
         PhysicalAssetTrackingSection(
             account = account,
             recordedBalance = balance,
@@ -275,26 +280,31 @@ fun AccountDetailContent(
         }
     }
 
-    // 3-tile account activity metrics (matching iOS accountActivityMetrics)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        AccountMetricTile(
-            title = "TRANSACTIONS",
-            value = accountEntries.size.toString(),
-            valueColor = colors.textPrimary,
-            modifier = Modifier.weight(1f),
-        )
-        AccountMetricTile(
-            title = "MONEY IN",
-            value = incoming?.let { formatCurrencyAmount(it, account.currency, balancesHidden) } ?: "—",
-            valueColor = colors.income,
-            modifier = Modifier.weight(1f),
-        )
-        AccountMetricTile(
-            title = "MONEY OUT",
-            value = outgoing?.let { formatCurrencyAmount(it, account.currency, balancesHidden) } ?: "—",
-            valueColor = colors.expense,
-            modifier = Modifier.weight(1f),
-        )
+    val hidesGenericActivity = account.type == "physicalAsset" &&
+        (snapshot.metalPurchases.any { it.accountId == account.id } || account.effectivePhysicalSubtype(snapshot) == "other")
+
+    if (!hidesGenericActivity) {
+        // 3-tile account activity metrics (matching iOS accountActivityMetrics)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            AccountMetricTile(
+                title = "TRANSACTIONS",
+                value = accountEntries.size.toString(),
+                valueColor = colors.textPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            AccountMetricTile(
+                title = "MONEY IN",
+                value = incoming?.let { formatCurrencyAmount(it, account.currency, balancesHidden) } ?: "—",
+                valueColor = colors.income,
+                modifier = Modifier.weight(1f),
+            )
+            AccountMetricTile(
+                title = "MONEY OUT",
+                value = outgoing?.let { formatCurrencyAmount(it, account.currency, balancesHidden) } ?: "—",
+                valueColor = colors.expense,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 
     if (!account.isArchived) {

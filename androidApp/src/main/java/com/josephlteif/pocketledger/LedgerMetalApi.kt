@@ -2,13 +2,22 @@ package com.josephlteif.pocketledger
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
@@ -116,6 +125,211 @@ data class GainHistoryPoint(
 )
 
 @Composable
+fun PhysicalAssetGainHistoryCard(
+    account: LedgerAccount,
+    snapshot: LedgerSnapshot,
+    balancesHidden: Boolean,
+    showAccountHeader: Boolean = false,
+    onOpenAccount: (() -> Unit)? = null,
+) {
+    val colors = LocalLedgerColors.current
+    val purchases = remember(snapshot.metalPurchases, account.id) {
+        snapshot.metalPurchases.filter { it.accountId == account.id }
+    }
+    val availableMetals = remember(purchases) {
+        purchases.map { it.metal.lowercase() }.distinct()
+    }
+    var selectedMetal by remember(account.id, availableMetals) { mutableStateOf<String?>(null) }
+    val filteredPurchases = remember(purchases, selectedMetal) {
+        if (selectedMetal == null) purchases else purchases.filter { it.metal.equals(selectedMetal, true) }
+    }
+    val hasPricedHolding = remember(filteredPurchases, snapshot.metalSales, snapshot.metalPrices) {
+        filteredPurchases.any { lot -> lotEstimatedValueMinor(lot, snapshot.metalSales, snapshot.metalPrices) != null }
+    }
+    val chartPoints = remember(filteredPurchases, snapshot.metalSales, snapshot.metalPrices, hasPricedHolding) {
+        if (!hasPricedHolding || filteredPurchases.isEmpty()) {
+            emptyList()
+        } else {
+            val points = mutableListOf<GainHistoryPoint>()
+            val firstDate = filteredPurchases.minOf { it.date }
+            points.add(GainHistoryPoint(formatEpochDate(firstDate), 0L))
+            var realizedCumulative = 0L
+            snapshot.metalSales
+                .filter { s -> filteredPurchases.any { it.id == s.purchaseId } }
+                .sortedBy { it.date }
+                .forEach { sale ->
+                    realizedCumulative += (sale.proceedsMinor - sale.costMinor)
+                    points.add(GainHistoryPoint(formatEpochDate(sale.date), realizedCumulative))
+                }
+            val currentUnrealized = filteredPurchases.sumOf { lot ->
+                val est = lotEstimatedValueMinor(lot, snapshot.metalSales, snapshot.metalPrices) ?: return@sumOf 0L
+                est - lot.remainingCostMinor(snapshot.metalSales)
+            }
+            points.add(GainHistoryPoint("Today", realizedCumulative + currentUnrealized))
+            points
+        }
+    }
+
+    LedgerCard {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (showAccountHeader) "Physical asset gain/loss · ${account.name}" else "Gain/loss over time",
+                color = colors.textPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (availableMetals.size == 1) {
+                Text(
+                    availableMetals.first().replaceFirstChar { it.uppercase() },
+                    color = colors.textSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            } else if (onOpenAccount != null) {
+                androidx.compose.material3.TextButton(onClick = onOpenAccount) {
+                    Text("Details", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        if (availableMetals.size > 1) {
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = selectedMetal == null,
+                    onClick = { selectedMetal = null },
+                    label = { Text("All metals", fontSize = 12.sp) },
+                )
+                availableMetals.forEach { metal ->
+                    FilterChip(
+                        selected = selectedMetal == metal,
+                        onClick = { selectedMetal = metal },
+                        label = { Text(metal.replaceFirstChar { it.uppercase() }, fontSize = 12.sp) },
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        when {
+            balancesHidden -> {
+                Text(
+                    "Reveal balances to view this history chart.",
+                    color = colors.textSecondary,
+                    fontSize = 12.sp,
+                )
+            }
+            availableMetals.isEmpty() -> {
+                Text(
+                    "Add a gold or silver holding to start daily tracking.",
+                    color = colors.textSecondary,
+                    fontSize = 12.sp,
+                )
+            }
+            chartPoints.isEmpty() -> {
+                Text(
+                    "Daily history starts once a current metal price is available.",
+                    color = colors.textSecondary,
+                    fontSize = 12.sp,
+                )
+            }
+            else -> {
+                val latest = chartPoints.last()
+                val sign = if (latest.valueMinor > 0L) "+" else ""
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Latest · ${latest.label}",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "$sign${formatCurrencyAmount(latest.valueMinor, account.currency)}",
+                        color = if (latest.valueMinor >= 0L) colors.positive else colors.expense,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                GainHistoryChartCanvas(
+                    points = chartPoints,
+                    currency = account.currency,
+                    lineColor = colors.accent,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Daily snapshots · last 365 days",
+                    color = colors.textSecondary,
+                    fontSize = 11.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GainHistoryChartCanvas(
+    points: List<GainHistoryPoint>,
+    currency: String,
+    lineColor: androidx.compose.ui.graphics.Color,
+) {
+    val colors = LocalLedgerColors.current
+    val values = points.map { it.valueMinor.toFloat() }
+    val rawMin = minOf(0f, values.min())
+    val rawMax = maxOf(0f, values.max())
+    val pad = maxOf((rawMax - rawMin) * 0.14f, 1f)
+    val minVal = rawMin - pad
+    val maxVal = rawMax + pad
+    val span = (maxVal - minVal).coerceAtLeast(1f)
+    val dividerColor = colors.divider
+
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(
+            modifier = Modifier.width(68.dp).height(150.dp).padding(end = 6.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(formatCurrencyAmount(rawMax.toLong(), currency), color = colors.textSecondary, fontSize = 10.sp, maxLines = 1)
+            Text(formatCurrencyAmount(0L, currency), color = colors.textSecondary, fontSize = 10.sp, maxLines = 1)
+            Text(formatCurrencyAmount(rawMin.toLong(), currency), color = colors.textSecondary, fontSize = 10.sp, maxLines = 1)
+        }
+        Box(Modifier.weight(1f).height(150.dp)) {
+            Canvas(modifier = Modifier.fillMaxWidth().height(150.dp)) {
+                val padY = 10f
+                val chartH = (size.height - padY * 2f).coerceAtLeast(1f)
+                fun yFor(v: Float): Float = padY + chartH * (1f - (v - minVal) / span)
+
+                val topY = yFor(rawMax)
+                val zeroY = yFor(0f)
+                val botY = yFor(rawMin)
+                drawLine(dividerColor.copy(alpha = 0.5f), Offset(0f, topY), Offset(size.width, topY), strokeWidth = 1.5f)
+                drawLine(dividerColor, Offset(0f, zeroY), Offset(size.width, zeroY), strokeWidth = 2.5f)
+                drawLine(dividerColor.copy(alpha = 0.5f), Offset(0f, botY), Offset(size.width, botY), strokeWidth = 1.5f)
+
+                val stepX = size.width / (points.size - 1).coerceAtLeast(1)
+                val offsets = points.mapIndexed { idx, pt ->
+                    Offset(idx * stepX, yFor(pt.valueMinor.toFloat()))
+                }
+                val path = Path()
+                offsets.forEachIndexed { idx, offset ->
+                    if (idx == 0) path.moveTo(offset.x, offset.y) else path.lineTo(offset.x, offset.y)
+                }
+                drawPath(path, color = lineColor, style = Stroke(width = 5f, cap = StrokeCap.Round))
+                offsets.forEach { pt ->
+                    drawCircle(color = lineColor, radius = 6.5f, center = pt)
+                }
+            }
+        }
+    }
+    Spacer(Modifier.height(4.dp))
+    Row(Modifier.fillMaxWidth().padding(start = 68.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(points.first().label, color = colors.textSecondary, fontSize = 11.sp)
+        Text(points.last().label, color = colors.textSecondary, fontSize = 11.sp)
+    }
+}
+
+@Composable
 fun GainLossHistoryChart(
     title: String,
     points: List<GainHistoryPoint>,
@@ -124,13 +338,8 @@ fun GainLossHistoryChart(
 ) {
     if (points.size < 2) return
     val colors = LocalLedgerColors.current
-    val values = points.map { it.valueMinor.toFloat() }
-    val minVal = minOf(0f, values.min())
-    val maxVal = maxOf(0f, values.max())
-    val span = (maxVal - minVal).takeIf { it > 0f } ?: 1f
     val latest = points.last().valueMinor
     val lineColor = if (latest >= 0L) colors.positive else colors.expense
-    val baselineColor = colors.divider
 
     LedgerCard {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -144,34 +353,10 @@ fun GainLossHistoryChart(
             )
         }
         Spacer(Modifier.height(10.dp))
-        Canvas(modifier = Modifier.fillMaxWidth().height(110.dp)) {
-            val padY = 12f
-            val chartH = (size.height - padY * 2f).coerceAtLeast(1f)
-            fun yFor(v: Float): Float = padY + chartH * (1f - (v - minVal) / span)
-            val zeroY = yFor(0f)
-            drawLine(
-                color = baselineColor,
-                start = Offset(0f, zeroY),
-                end = Offset(size.width, zeroY),
-                strokeWidth = 2f,
-            )
-            val stepX = size.width / (points.size - 1).coerceAtLeast(1)
-            val path = Path()
-            val offsets = points.mapIndexed { idx, pt ->
-                Offset(idx * stepX, yFor(pt.valueMinor.toFloat()))
-            }
-            offsets.forEachIndexed { idx, offset ->
-                if (idx == 0) path.moveTo(offset.x, offset.y) else path.lineTo(offset.x, offset.y)
-            }
-            drawPath(path, color = lineColor, style = Stroke(width = 5f, cap = StrokeCap.Round))
-            offsets.forEach { pt ->
-                drawCircle(color = lineColor, radius = 6f, center = pt)
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(points.first().label, color = colors.textSecondary, fontSize = 11.sp)
-            Text(points.last().label, color = colors.textSecondary, fontSize = 11.sp)
+        if (balancesHidden) {
+            Text("Reveal balances to view this history chart.", color = colors.textSecondary, fontSize = 12.sp)
+        } else {
+            GainHistoryChartCanvas(points = points, currency = currency, lineColor = lineColor)
         }
     }
 }

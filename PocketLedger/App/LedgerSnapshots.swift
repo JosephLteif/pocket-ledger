@@ -104,8 +104,8 @@ struct MetricsSnapshot {
         )
         return MetricsSnapshot(
             filteredTransactions: Self.filteredTransactions(index.sortedTransactions, ids: shared.filteredTransactionIds),
-            income: shared.incomeMinorUnits.int64Value,
-            expenses: shared.expensesMinorUnits.int64Value,
+            income: shared.incomeMinorUnits,
+            expenses: shared.expensesMinorUnits,
             activityCounts: Self.activityCounts(shared.activityCounts),
             categories: Self.categorySnapshots(shared.categorySnapshots, currency: selectedCurrency),
             accounts: Self.accountSnapshots(shared.accountSnapshots, currency: selectedCurrency),
@@ -120,7 +120,7 @@ struct MetricsSnapshot {
 
     private static func activityCounts(_ items: [SnapshotCount]) -> [TransactionKind: Int] {
         Dictionary(uniqueKeysWithValues: items.compactMap { item in
-            TransactionKind(rawValue: item.key).map { ($0, Int(item.count.int64Value)) }
+            TransactionKind(rawValue: item.key).map { ($0, Int(item.count)) }
         })
     }
 
@@ -134,8 +134,8 @@ struct MetricsSnapshot {
                 categoryID: item.categoryId.flatMap { UUID(uuidString: $0) },
                 title: item.title,
                 currency: currency,
-                amount: item.amountMinorUnits.int64Value,
-                count: Int(item.count.int64Value)
+                amount: item.amountMinorUnits,
+                count: Int(item.count)
             )
         }
     }
@@ -144,22 +144,22 @@ struct MetricsSnapshot {
         _ items: [SnapshotAccountMetric],
         currency: LedgerCurrency
     ) -> [MetricsAccountSnapshot] {
-        items.compactMap { item in
+        items.compactMap { item -> MetricsAccountSnapshot? in
             guard let accountID = UUID(uuidString: item.accountId) else { return nil }
             return MetricsAccountSnapshot(
                 id: "\(item.accountId)-\(currency.rawValue)",
                 accountID: accountID,
                 title: item.title,
                 currency: currency,
-                amount: item.amountMinorUnits.int64Value,
-                count: Int(item.count.int64Value)
+                amount: item.amountMinorUnits,
+                count: Int(item.count)
             )
         }
     }
 
     private static func spendingTotals(_ items: [SnapshotCurrencyTotal]) -> [LedgerCurrency: Int64] {
         Dictionary(uniqueKeysWithValues: items.compactMap { item in
-            LedgerCurrency(rawValue: item.currency).map { ($0, item.amountMinorUnits.int64Value) }
+            LedgerCurrency(rawValue: item.currency).map { ($0, item.amountMinorUnits) }
         })
     }
 
@@ -255,7 +255,7 @@ private func sharedSnapshotMovement(
     AnalyticsMovement(
         accountId: movement.accountID.uuidString,
         currency: movement.money.currency.rawValue,
-        minorUnits: KotlinLong(longLong: movement.money.minorUnits),
+        minorUnits: movement.money.minorUnits,
         includeInTotals: index.includesInTotals(accountID: movement.accountID),
         categoryId: categoryID?.uuidString
     )
@@ -459,8 +459,8 @@ struct DashboardSnapshot {
         var expenses: [LedgerCurrency: Int64] = [:]
         for currency in LedgerCurrency.allCases {
             guard let flow = summaries[currency.rawValue] as? CurrencyCashFlow else { continue }
-            if flow.incomeMinorUnits.int64Value != 0 { income[currency] = flow.incomeMinorUnits.int64Value }
-            if flow.expenseMinorUnits.int64Value != 0 { expenses[currency] = flow.expenseMinorUnits.int64Value }
+            if flow.incomeMinorUnits != 0 { income[currency] = flow.incomeMinorUnits }
+            if flow.expenseMinorUnits != 0 { expenses[currency] = flow.expenseMinorUnits }
         }
         let topCategoryID = activity.categoryCounts.max { lhs, rhs in
             lhs.value == rhs.value
@@ -505,7 +505,7 @@ struct DashboardSnapshot {
                 : index.movementTotal(transaction.inflows, currency: currency, exchangeRate: transaction.exchangeRate)
             return CashFlowMovement(
                 currency: currency.rawValue,
-                minorUnits: KotlinLong(longLong: amount),
+                minorUnits: amount,
                 isOutflow: transaction.kind == .expense,
                 isTransfer: transaction.kind == .transfer,
                 includeInTotals: true
@@ -560,13 +560,13 @@ struct DashboardSnapshot {
             categoryPath: index.categoryPath(for: budget.categoryID),
             spent: spent,
             allowance: allowance,
-            projected: Money(currency: budget.currency, minorUnits: metrics.projectedMinorUnits.int64Value),
-            remaining: metrics.remainingMinorUnits.int64Value,
+            projected: Money(currency: budget.currency, minorUnits: metrics.projectedMinorUnits),
+            remaining: metrics.remainingMinorUnits,
             ratio: metrics.ratio,
             isOver: metrics.isOverBudget,
             isProjectedOver: metrics.isProjectedOverBudget,
-            percentUsed: Int(metrics.percentUsed.int64Value),
-            daysLeft: Int(metrics.daysLeft.int64Value)
+            percentUsed: Int(metrics.percentUsed),
+            daysLeft: Int(metrics.daysLeft)
         )
     }
 
@@ -583,16 +583,16 @@ struct DashboardSnapshot {
         let balances = LedgerCurrency.allCases.map { currency in
             SnapshotCurrencyTotal(
                 currency: currency.rawValue,
-                amountMinorUnits: KotlinLong(longLong: index.availableBalance(for: currency).minorUnits)
+                amountMinorUnits: index.availableBalance(for: currency).minorUnits
             )
         }
         let result = LedgerSnapshotsEngine.shared.computeScheduledProjections(changes: changes, availableBalances: balances)
         return DashboardScheduleProjection(
             entryCounts: Dictionary(uniqueKeysWithValues: result.totalsByCurrency.compactMap { item in
-                LedgerCurrency(rawValue: item.currency).map { ($0, Int(item.entryCount.int64Value)) }
+                LedgerCurrency(rawValue: item.currency).map { ($0, Int(item.entryCount)) }
             }),
             changes: Dictionary(uniqueKeysWithValues: result.totalsByCurrency.compactMap { item in
-                LedgerCurrency(rawValue: item.currency).map { ($0, item.amountMinorUnits.int64Value) }
+                LedgerCurrency(rawValue: item.currency).map { ($0, item.amountMinorUnits) }
             }),
             shortfalls: Dictionary(uniqueKeysWithValues: result.firstProjectedShortfalls.compactMap { item in
                 LedgerCurrency(rawValue: item.currency).map { ($0, Date(timeIntervalSince1970: item.dateEpochMillis / 1_000)) }
@@ -627,7 +627,7 @@ struct DashboardSnapshot {
                 ScheduledProjectionChange(
                     dateEpochMillis: occurrence.timeIntervalSince1970 * 1_000,
                     currency: currency.rawValue,
-                    amountMinorUnits: KotlinLong(longLong: amount)
+                    amountMinorUnits: amount
                 )
             }
         }
@@ -652,10 +652,10 @@ struct DashboardSnapshot {
         items.compactMap { item in
             let count: Int64
             switch item.id {
-            case "uncategorized-expenses": count = counts.uncategorizedExpenses.int64Value
-            case "missing-exchange-rates": count = counts.transfersNeedingReview.int64Value
-            case "paused-scheduled-transactions": count = counts.pausedOverdueSchedules.int64Value
-            case "over-budget": count = counts.projectedOverLimitBudgets.int64Value
+            case "uncategorized-expenses": count = counts.uncategorizedExpenses
+            case "missing-exchange-rates": count = counts.transfersNeedingReview
+            case "paused-scheduled-transactions": count = counts.pausedOverdueSchedules
+            case "over-budget": count = counts.projectedOverLimitBudgets
             default: return item
             }
             guard count > 0 else { return nil }

@@ -1063,9 +1063,9 @@ final class LedgerStore: ObservableObject {
         var updated = data
         let principal = loan.startingAmount.minorUnits
         guard LedgerStoreReducers.shared.canRecordLoanPayment(
-            principalMinorUnits: KotlinLong(longLong: principal),
-            settledMinorUnits: KotlinLong(longLong: principal - loan.outstandingAmount.minorUnits),
-            paymentMinorUnits: KotlinLong(longLong: payment.amount.minorUnits)
+            principalMinorUnits: principal,
+            settledMinorUnits: principal - loan.outstandingAmount.minorUnits,
+            paymentMinorUnits: payment.amount.minorUnits
         ) else {
             lastActionStatus = "Enter a payment no greater than the remaining loan balance."
             return false
@@ -1338,9 +1338,9 @@ final class LedgerStore: ObservableObject {
         }.count
         guard LedgerStoreReducers.shared.canDeleteAccount(
             accountExists: true,
-            transactionCount: KotlinLong(longLong: Int64(deletedTransactions.count)),
-            scheduleCount: KotlinLong(longLong: Int64(linkedScheduleCount)),
-            loanCount: KotlinLong(longLong: Int64(affectedLoanIDs.count)),
+            transactionCount: Int64(deletedTransactions.count),
+            scheduleCount: Int64(linkedScheduleCount),
+            loanCount: Int64(affectedLoanIDs.count),
             confirmRelatedHistoryDeletion: true
         ) else {
             lastActionStatus = "Account deletion could not be validated."
@@ -1591,7 +1591,7 @@ final class LedgerStore: ObservableObject {
         proAccessRequired = nil
         guard LedgerStoreReducers.shared.validateBudgetInput(
             categoryExists: data.categories.contains(where: { $0.id == budget.categoryID }),
-            limitMinorUnits: KotlinLong(longLong: budget.monthlyLimit.minorUnits),
+            limitMinorUnits: budget.monthlyLimit.minorUnits,
             currency: budget.currency.rawValue,
             limitCurrency: budget.monthlyLimit.currency.rawValue
         ) else {
@@ -1654,7 +1654,7 @@ final class LedgerStore: ObservableObject {
         let start = budget.startedAt ?? ledgerIndex.sortedTransactions.last?.date
         let monthAlreadyArchived = data.budgetHistory.contains { $0.budgetID == id && $0.month == month }
         guard LedgerStoreReducers.shared.validateBudgetLimitChange(
-            limitMinorUnits: KotlinLong(longLong: limit.minorUnits),
+            limitMinorUnits: limit.minorUnits,
             budgetCurrency: budget.currency.rawValue,
             limitCurrency: limit.currency.rawValue,
             budgetExists: true,
@@ -1690,9 +1690,9 @@ final class LedgerStore: ObservableObject {
         let existing = data.savingsGoals.first(where: { $0.id == goal.id })
         guard LedgerStoreReducers.shared.validateSavingsGoalInput(
             name: goal.name,
-            targetMinorUnits: KotlinLong(longLong: goal.targetAmount.minorUnits),
+            targetMinorUnits: goal.targetAmount.minorUnits,
             targetCurrency: goal.targetAmount.currency.rawValue,
-            savedMinorUnits: KotlinLong(longLong: goal.currentAmount.minorUnits),
+            savedMinorUnits: goal.currentAmount.minorUnits,
             savedCurrency: goal.currentAmount.currency.rawValue,
             previousSavedMinorUnits: existing.map { KotlinLong(longLong: $0.currentAmount.minorUnits) },
             previousCurrency: existing?.currentAmount.currency.rawValue

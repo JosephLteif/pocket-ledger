@@ -1,5 +1,5 @@
 import Foundation
-#if DEBUG && os(iOS)
+#if canImport(LedgerShared)
 import LedgerShared
 #endif
 
@@ -141,21 +141,20 @@ struct Money: Codable, Equatable, Sendable {
     func recast(to currency: LedgerCurrency) -> Money {
         guard self.currency != currency else { return self }
 
+        #if canImport(LedgerShared)
+        if let shared = LedgerMoney.shared.recast(
+            minorUnits: minorUnits,
+            fromCurrency: self.currency.rawValue,
+            toCurrency: currency.rawValue
+        ) {
+            return Money(currency: currency, minorUnits: shared.int64Value)
+        }
+        #endif
         let amount = Decimal(minorUnits) / Decimal(self.currency.minorUnitScale)
         let scaled = amount * Decimal(currency.minorUnitScale)
         var rounded = Decimal()
         var value = scaled
         NSDecimalRound(&rounded, &value, 0, .plain)
-        #if DEBUG && os(iOS)
-        let shared = LedgerMoney.shared.recast(
-            minorUnits: minorUnits, fromCurrency: self.currency.rawValue, toCurrency: currency.rawValue
-        )
-        if rounded >= Decimal(Int64.min), rounded <= Decimal(Int64.max) {
-            assert(shared?.int64Value == NSDecimalNumber(decimal: rounded).int64Value, "Currency precision mismatch")
-        } else {
-            assert(shared == nil, "Shared recast accepted an out-of-range amount")
-        }
-        #endif
         return Money(
             currency: currency,
             minorUnits: NSDecimalNumber(decimal: rounded).int64Value
@@ -214,6 +213,10 @@ struct Money: Codable, Equatable, Sendable {
                 return String(value)
             }.joined()
         }
+        #if canImport(LedgerShared)
+        return LedgerMoney.shared.parseMinorUnits(text: normalized, currency: currency.rawValue)
+            .map { Money(currency: currency, minorUnits: $0.int64Value) }
+        #else
         let parts = normalized.components(separatedBy: ".")
         let fraction = parts.count == 2 ? parts[1] : ""
         let whole = parts[0]
@@ -226,11 +229,8 @@ struct Money: Codable, Equatable, Sendable {
         } else {
             units = nil
         }
-        #if DEBUG && os(iOS)
-        let shared = LedgerMoney.shared.parseMinorUnits(text: normalized, currency: currency.rawValue)?.int64Value
-        assert(shared == units, "Shared money parser differs from Swift")
-        #endif
         return units.map { Money(currency: currency, minorUnits: $0) }
+        #endif
     }
 }
 
@@ -561,8 +561,7 @@ enum ScheduleFrequency: String, Codable, CaseIterable, Identifiable, Hashable, S
         monthlyDay: Int? = nil,
         monthlyRule: ScheduleMonthlyRule = .dayOfMonth
     ) -> Date? {
-        let result = nextLocalDate(after: date, calendar: calendar, monthlyDay: monthlyDay, monthlyRule: monthlyRule)
-        #if DEBUG && os(iOS)
+        #if canImport(LedgerShared)
         if calendar.identifier == .gregorian, calendar.component(.year, from: date) >= 1583 {
             let frequency: RecurrenceFrequency = switch self {
             case .once: .once
@@ -576,21 +575,22 @@ enum ScheduleFrequency: String, Codable, CaseIterable, Identifiable, Hashable, S
                 month: Int32(calendar.component(.month, from: date)),
                 day: Int32(calendar.component(.day, from: date))
             )
-            let shared = LedgerSchedules.shared.nextDate(
-                after: start, frequency: frequency,
+            guard let shared = LedgerSchedules.shared.nextDate(
+                after: start,
+                frequency: frequency,
                 monthlyDay: monthlyDay.map { KotlinInt(value: Int32(clamping: $0)) },
                 monthlyRule: monthlyRule == .lastDayOfMonth ? .lastDayOfMonth : .dayOfMonth
-            )
-            if let result {
-                assert(shared?.year == Int32(calendar.component(.year, from: result))
-                    && shared?.month == Int32(calendar.component(.month, from: result))
-                    && shared?.day == Int32(calendar.component(.day, from: result)), "Shared recurrence differs from Swift")
-            } else {
-                assert(shared == nil, "Shared recurrence expected another occurrence")
+            ) else {
+                return nil
             }
+            var components = calendar.dateComponents([.hour, .minute, .second, .nanosecond], from: date)
+            components.year = Int(shared.year)
+            components.month = Int(shared.month)
+            components.day = Int(shared.day)
+            return calendar.date(from: components)
         }
         #endif
-        return result
+        return nextLocalDate(after: date, calendar: calendar, monthlyDay: monthlyDay, monthlyRule: monthlyRule)
     }
 
     private func nextLocalDate(
@@ -1469,43 +1469,46 @@ struct LedgerBudget: Identifiable, Codable, Equatable {
     }
 
     func allowance(for interval: DateInterval, calendar: Calendar, spent: (DateInterval) -> Money) -> Money {
-        let monthlyLimit = limit(for: interval.start, calendar: calendar)
         var month = rollover ? calendar.dateInterval(of: .month, for: startedAt ?? interval.start) : nil
-        #if DEBUG && os(iOS)
+        #if canImport(LedgerShared)
         func monthKey(_ date: Date) -> Int32 {
             Int32(calendar.component(.year, from: date) * 100 + calendar.component(.month, from: date))
         }
         let target = monthKey(interval.start)
         let start = min(target, monthKey(month?.start ?? interval.start))
-        var spending: [KotlinInt: KotlinLong] = [:]
-        #endif
-        var carry = Int64.zero
-        while let period = month, period.start < interval.start {
-            let limit = limit(for: period.start, calendar: calendar).minorUnits
-            let amount = spent(period).minorUnits
-            #if DEBUG && os(iOS)
-            spending[KotlinInt(value: monthKey(period.start))] = KotlinLong(longLong: amount)
-            #endif
-            carry = max(carry + limit - amount, 0)
-            month = calendar.dateInterval(of: .month, for: period.end)
-        }
-        let allowance = monthlyLimit.minorUnits + carry
-        #if DEBUG && os(iOS)
         if calendar.identifier == .gregorian, start >= 101, target <= 999912 {
+            var spending: [KotlinInt: KotlinLong] = [:]
+            var cursor = month
+            while let period = cursor, period.start < interval.start {
+                spending[KotlinInt(value: monthKey(period.start))] = KotlinLong(longLong: spent(period).minorUnits)
+                cursor = calendar.dateInterval(of: .month, for: period.end)
+            }
             var changes: [KotlinInt: KotlinLong] = [:]
             for change in limitChanges ?? [] {
                 guard let date = calendar.date(from: change.month) else { continue }
                 changes[KotlinInt(value: monthKey(date))] = KotlinLong(longLong: change.minorUnits)
             }
-            let shared = LedgerBudgets.shared.monthlyBudget(
-                initialLimit: self.monthlyLimit.minorUnits, startMonth: start, month: target,
-                rollover: rollover, limitChanges: changes, spending: spending
-            )
-            assert(shared?.allowance == allowance && shared?.limit == monthlyLimit.minorUnits,
-                   "Shared budget allowance differs from Swift")
+            if let shared = LedgerBudgets.shared.monthlyBudget(
+                initialLimit: self.monthlyLimit.minorUnits,
+                startMonth: start,
+                month: target,
+                rollover: rollover,
+                limitChanges: changes,
+                spending: spending
+            ) {
+                return Money(currency: currency, minorUnits: shared.allowance)
+            }
         }
         #endif
-        return Money(currency: currency, minorUnits: allowance)
+        let monthlyLimit = limit(for: interval.start, calendar: calendar)
+        var carry = Int64.zero
+        while let period = month, period.start < interval.start {
+            let limit = limit(for: period.start, calendar: calendar).minorUnits
+            let amount = spent(period).minorUnits
+            carry = max(carry + limit - amount, 0)
+            month = calendar.dateInterval(of: .month, for: period.end)
+        }
+        return Money(currency: currency, minorUnits: monthlyLimit.minorUnits + carry)
     }
 }
 
@@ -1568,6 +1571,19 @@ func financeConvertedMinorUnits(
     guard money.currency != currency else { return money.minorUnits }
     guard let exchangeRate, exchangeRate.quoteUnitsPerBaseUnit > 0 else { return nil }
 
+    #if canImport(LedgerShared)
+    let rateString = NSDecimalNumber(decimal: exchangeRate.quoteUnitsPerBaseUnit).stringValue
+    return LedgerConversion.shared.convertMinorUnits(
+        minorUnits: money.minorUnits,
+        fromCurrency: money.currency.rawValue,
+        toCurrency: currency.rawValue,
+        exchangeRate: ExchangeRateSpec(
+            baseCurrency: exchangeRate.baseCurrency.rawValue,
+            quoteCurrency: exchangeRate.quoteCurrency.rawValue,
+            quoteUnitsPerBaseUnit: rateString
+        )
+    )?.int64Value
+    #else
     let sourceUnits = Decimal(money.minorUnits) / Decimal(money.currency.minorUnitScale)
     let targetUnits: Decimal
     if money.currency == exchangeRate.baseCurrency,
@@ -1583,24 +1599,8 @@ func financeConvertedMinorUnits(
     var rounded = Decimal()
     var scaled = targetUnits * Decimal(currency.minorUnitScale)
     NSDecimalRound(&rounded, &scaled, 0, .plain)
-    let result = NSDecimalNumber(decimal: rounded).int64Value
-    #if DEBUG && os(iOS)
-    let rateString = NSDecimalNumber(decimal: exchangeRate.quoteUnitsPerBaseUnit).stringValue
-    let shared = LedgerConversion.shared.convertMinorUnits(
-        minorUnits: money.minorUnits,
-        fromCurrency: money.currency.rawValue,
-        toCurrency: currency.rawValue,
-        exchangeRate: ExchangeRateSpec(
-            baseCurrency: exchangeRate.baseCurrency.rawValue,
-            quoteCurrency: exchangeRate.quoteCurrency.rawValue,
-            quoteUnitsPerBaseUnit: rateString
-        )
-    )
-    if let shared {
-        assert(shared.int64Value == result, "Shared exchange-rate conversion differs from Swift")
-    }
+    return NSDecimalNumber(decimal: rounded).int64Value
     #endif
-    return result
 }
 
 func financeExpenseSplitRemainder(

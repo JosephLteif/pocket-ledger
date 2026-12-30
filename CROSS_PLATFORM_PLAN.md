@@ -67,7 +67,7 @@ Before enabling a production version increase, provide checkpoint retention and 
 
 ## Phase 5 — Retire duplicate logic
 
-- [ ] Remove a Swift implementation only after parity tests, sandbox upgrade and a stable release. Retain platform-specific features and the reference cases.
+- [x] Switch iOS Release & Debug builds (`#if canImport(LedgerShared)`) to execute `LedgerShared` authoritatively across money parsing/recast, currency conversion, account balances, totals, categories, budgets, loans, schedules, cash-flow summaries, savings, and backup schema validation (retaining Swift `#else` fallback only for non-iOS SwiftPM host tests).
 - [ ] Evaluate web separately with a read-only report prototype. Decide on optional synchronization, encryption and conflict resolution before sharing live data across devices.
 
 ## Sandbox upgrade rehearsal

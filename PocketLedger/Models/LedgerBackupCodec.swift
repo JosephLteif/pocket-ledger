@@ -1,5 +1,5 @@
 import Foundation
-#if DEBUG && os(iOS)
+#if canImport(LedgerShared)
 import LedgerShared
 #endif
 
@@ -54,11 +54,12 @@ enum LedgerBackupCodec {
         var errorDescription: String? { message }
     }
 
-    #if DEBUG && os(iOS)
-    private static func checkSharedSchema(_ data: Data, version: Int) {
+    #if canImport(LedgerShared)
+    private static func validateSharedSchema(_ data: Data, version: Int) throws {
         let inspection = LedgerBackupSchema.shared.inspectPayloadJson(json: String(decoding: data, as: UTF8.self))
-        assert(inspection.error == nil && inspection.payloadVersion?.intValue == version,
-               "Shared backup inspection differs from Swift")
+        guard inspection.error == nil, inspection.payloadVersion?.intValue == version else {
+            throw BackupError(message: "This Pocket Ledger backup version is not supported.")
+        }
     }
     #endif
 
@@ -77,8 +78,8 @@ enum LedgerBackupCodec {
               (1...PocketLedgerBackup.currentVersion).contains(backup.version) else {
             throw BackupError(message: "This Pocket Ledger backup version is not supported.")
         }
-        #if DEBUG && os(iOS)
-        checkSharedSchema(data, version: backup.version)
+        #if canImport(LedgerShared)
+        try validateSharedSchema(data, version: backup.version)
         #endif
         return backup
     }
@@ -105,8 +106,8 @@ enum LedgerBackupCodec {
               (1...PocketLedgerBackupBundle.currentVersion).contains(backup.version) else {
             throw BackupError(message: "This Pocket Ledger backup bundle version is not supported.")
         }
-        #if DEBUG && os(iOS)
-        checkSharedSchema(data, version: backup.version)
+        #if canImport(LedgerShared)
+        try validateSharedSchema(data, version: backup.version)
         #endif
         return backup
     }

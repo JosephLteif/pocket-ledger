@@ -1,5 +1,5 @@
 import Foundation
-#if DEBUG && os(iOS)
+#if canImport(LedgerShared)
 import LedgerShared
 #endif
 
@@ -24,7 +24,7 @@ struct LedgerIndex {
     let balancesByAccountID: [UUID: Int64]
     let valuationData: FinanceData
     let expenseTotalsByMonthCategoryCurrency: [MonthCategoryCurrencyKey: Int64]
-    #if DEBUG && os(iOS)
+    #if canImport(LedgerShared)
     private let sharedCategories: [String: CategoryNode]
     #endif
 
@@ -67,8 +67,7 @@ struct LedgerIndex {
                 : names.joined(separator: " / ")
         }
         self.categoryAncestorsByID = categoryAncestorsByID
-        self.categoryPathsByID = categoryPathsByID
-        #if DEBUG && os(iOS)
+        #if canImport(LedgerShared)
         let nodes = Dictionary(uniqueKeysWithValues: data.categories.map { category in
             (category.id.uuidString, CategoryNode(
                 id: category.id.uuidString, name: category.name, parentId: category.parentID?.uuidString,
@@ -76,10 +75,16 @@ struct LedgerIndex {
             ))
         })
         self.sharedCategories = nodes
-        for (id, path) in categoryPathsByID {
-            assert(LedgerCategories.shared.path(categoryId: id.uuidString, byId: nodes) == path,
-                   "Shared category path differs from Swift")
+        var sharedPaths: [UUID: String] = [:]
+        for category in data.categories {
+            sharedPaths[category.id] = LedgerCategories.shared.path(
+                categoryId: category.id.uuidString,
+                byId: nodes
+            )
         }
+        self.categoryPathsByID = sharedPaths
+        #else
+        self.categoryPathsByID = categoryPathsByID
         #endif
 
         self.sortedTransactions = data.transactions.sorted { lhs, rhs in
@@ -89,15 +94,45 @@ struct LedgerIndex {
             return lhs.id.uuidString < rhs.id.uuidString
         }
 
-        var balancesByAccountID = data.accounts.reduce(into: [UUID: Int64]()) {
-            $0[$1.id] = $1.openingBalance.minorUnits
-        }
-        #if DEBUG && os(iOS)
+        #if canImport(LedgerShared)
         let openings = Dictionary(uniqueKeysWithValues: data.accounts.map {
             ($0.id.uuidString, KotlinLong(longLong: $0.openingBalance.minorUnits))
         })
         var movements: [BalanceMovement] = []
-        #endif
+        for transaction in data.transactions {
+            for movement in transaction.outflows {
+                guard let account = accountsByID[movement.accountID],
+                      let amount = financeConvertedMinorUnits(
+                          movement.money,
+                          to: account.currency,
+                          using: transaction.exchangeRate
+                      ) else {
+                    continue
+                }
+                movements.append(BalanceMovement(accountId: movement.accountID.uuidString, minorUnits: amount, isOutflow: true))
+            }
+            for movement in transaction.inflows {
+                guard let account = accountsByID[movement.accountID],
+                      let amount = financeConvertedMinorUnits(
+                          movement.money,
+                          to: account.currency,
+                          using: transaction.exchangeRate
+                      ) else {
+                    continue
+                }
+                movements.append(BalanceMovement(accountId: movement.accountID.uuidString, minorUnits: amount, isOutflow: false))
+            }
+        }
+        let sharedBalances = LedgerBalances.shared.calculate(openingBalances: openings, movements: movements)
+        var balancesByAccountID: [UUID: Int64] = [:]
+        for account in data.accounts {
+            balancesByAccountID[account.id] = sharedBalances?[account.id.uuidString]?.int64Value ?? account.openingBalance.minorUnits
+        }
+        self.balancesByAccountID = balancesByAccountID
+        #else
+        var balancesByAccountID = data.accounts.reduce(into: [UUID: Int64]()) {
+            $0[$1.id] = $1.openingBalance.minorUnits
+        }
         for transaction in data.transactions {
             for movement in transaction.outflows {
                 guard let account = accountsByID[movement.accountID],
@@ -109,9 +144,6 @@ struct LedgerIndex {
                     continue
                 }
                 balancesByAccountID[movement.accountID, default: 0] -= amount
-                #if DEBUG && os(iOS)
-                movements.append(BalanceMovement(accountId: movement.accountID.uuidString, minorUnits: amount, isOutflow: true))
-                #endif
             }
             for movement in transaction.inflows {
                 guard let account = accountsByID[movement.accountID],
@@ -123,18 +155,10 @@ struct LedgerIndex {
                     continue
                 }
                 balancesByAccountID[movement.accountID, default: 0] += amount
-                #if DEBUG && os(iOS)
-                movements.append(BalanceMovement(accountId: movement.accountID.uuidString, minorUnits: amount, isOutflow: false))
-                #endif
             }
         }
-        #if DEBUG && os(iOS)
-        let sharedBalances = LedgerBalances.shared.calculate(openingBalances: openings, movements: movements)
-        assert(sharedBalances?.count == balancesByAccountID.count && balancesByAccountID.allSatisfy {
-            sharedBalances?[$0.key.uuidString]?.int64Value == $0.value
-        }, "Shared account balances differ from Swift")
-        #endif
         self.balancesByAccountID = balancesByAccountID
+        #endif
 
         self.expenseTotalsByMonthCategoryCurrency = Self.makeExpenseTotals(
             transactions: data.transactions,
@@ -179,31 +203,34 @@ struct LedgerIndex {
     }
 
     func categoryIncludedInTotals(_ categoryID: UUID?) -> Bool {
-        let included = Self.categoryIsIncluded(
+        #if canImport(LedgerShared)
+        return LedgerCategories.shared.isIncludedInTotals(
+            categoryId: categoryID?.uuidString,
+            byId: sharedCategories,
+            balanceAdjustmentOverride: balanceAdjustmentOverride.map { KotlinBoolean(bool: $0) }
+        )
+        #else
+        return Self.categoryIsIncluded(
             categoryID,
             categoriesByID: categoriesByID,
             categoryAncestorsByID: categoryAncestorsByID,
             balanceAdjustmentOverride: balanceAdjustmentOverride
         )
-        #if DEBUG && os(iOS)
-        assert(LedgerCategories.shared.isIncludedInTotals(
-            categoryId: categoryID?.uuidString, byId: sharedCategories,
-            balanceAdjustmentOverride: balanceAdjustmentOverride.map { KotlinBoolean(bool: $0) }
-        ) == included, "Shared category inclusion differs from Swift")
         #endif
-        return included
     }
 
     func categoryMatches(_ categoryID: UUID?, selectedCategoryID: UUID?) -> Bool {
         guard let selectedCategoryID else { return true }
         guard let categoryID else { return false }
-        let matches = categoryAncestorsByID[categoryID]?.contains(selectedCategoryID) ?? (categoryID == selectedCategoryID)
-        #if DEBUG && os(iOS)
-        assert(LedgerCategories.shared.matches(
-            categoryId: categoryID.uuidString, selectedCategoryId: selectedCategoryID.uuidString, byId: sharedCategories
-        ) == matches, "Shared category matching differs from Swift")
+        #if canImport(LedgerShared)
+        return LedgerCategories.shared.matches(
+            categoryId: categoryID.uuidString,
+            selectedCategoryId: selectedCategoryID.uuidString,
+            byId: sharedCategories
+        )
+        #else
+        return categoryAncestorsByID[categoryID]?.contains(selectedCategoryID) ?? (categoryID == selectedCategoryID)
         #endif
-        return matches
     }
 
     func categoryIDs(for transaction: LedgerTransaction) -> [UUID?] {
@@ -285,10 +312,7 @@ struct LedgerIndex {
     }
 
     func availableBalance(for currency: LedgerCurrency) -> Money {
-        let accounts = activeAccounts.filter { $0.currency == currency && $0.type != .loan && $0.includeInTotals }
-        let amounts = accounts.map { valuation(for: $0).minorUnits }
-        let total = amounts.reduce(Int64.zero, +)
-        #if DEBUG && os(iOS)
+        #if canImport(LedgerShared)
         let sharedAccounts = valuationData.accounts.map { account in
             AvailableBalanceAccount(
                 currency: account.currency.rawValue,
@@ -298,15 +322,15 @@ struct LedgerIndex {
                 isArchived: account.isArchived
             )
         }
-        let shared = LedgerTotals.shared.availableBalance(
+        if let shared = LedgerTotals.shared.availableBalance(
             accounts: sharedAccounts,
             currency: currency.rawValue
-        )
-        assert(shared?.int64Value == total, "Shared available balance differs from Swift")
-        if let shared, shared.int64Value == total {
+        ) {
             return Money(currency: currency, minorUnits: shared.int64Value)
         }
         #endif
+        let accounts = activeAccounts.filter { $0.currency == currency && $0.type != .loan && $0.includeInTotals }
+        let total = accounts.reduce(Int64.zero) { $0 + valuation(for: $1).minorUnits }
         return Money(currency: currency, minorUnits: total)
     }
 
@@ -318,33 +342,37 @@ struct LedgerIndex {
     }
 
     func lentLoanBalance(for currency: LedgerCurrency) -> Money {
+        #if canImport(LedgerShared)
+        if let shared = sharedLoanBalance(for: currency, direction: .lent) {
+            return Money(currency: currency, minorUnits: shared)
+        }
+        #endif
         let total = loans
             .filter { $0.currency == currency && $0.direction == .lent }
             .reduce(Int64.zero) { $0 + $1.outstandingAmount.minorUnits }
-        #if DEBUG && os(iOS)
-        assertSharedLoanBalance(for: currency, direction: .lent, total: total)
-        #endif
         return Money(currency: currency, minorUnits: total)
     }
 
     func borrowedLoanBalance(for currency: LedgerCurrency) -> Money {
+        #if canImport(LedgerShared)
+        if let shared = sharedLoanBalance(for: currency, direction: .borrowed) {
+            return Money(currency: currency, minorUnits: shared)
+        }
+        #endif
         let total = loans
             .filter { $0.currency == currency && $0.direction == .borrowed }
             .reduce(Int64.zero) { $0 + $1.outstandingAmount.minorUnits }
-        #if DEBUG && os(iOS)
-        assertSharedLoanBalance(for: currency, direction: .borrowed, total: total)
-        #endif
         return Money(currency: currency, minorUnits: total)
     }
 
-    #if DEBUG && os(iOS)
-    private func assertSharedLoanBalance(for currency: LedgerCurrency, direction: LoanDirection, total: Int64) {
+    #if canImport(LedgerShared)
+    private func sharedLoanBalance(for currency: LedgerCurrency, direction: LoanDirection) -> Int64? {
         let matching = loans.filter { $0.currency == currency && $0.direction == direction }
         guard matching.allSatisfy({
             let principal = $0.startingAmount.minorUnits
             let outstanding = $0.outstandingAmount.minorUnits
             return principal >= 0 && outstanding >= 0 && outstanding <= principal
-        }) else { return }
+        }) else { return nil }
         let sharedLoans = loans.map { loan -> LoanRecord in
             let principal = loan.startingAmount.minorUnits
             let outstanding = loan.outstandingAmount.minorUnits
@@ -362,10 +390,7 @@ struct LedgerIndex {
         }
         let targetDir: LedgerShared.LoanDirection = direction == .lent ? .lent : .borrowed
         let sharedTotals = LedgerLoans.shared.totalsByCurrency(loans: sharedLoans, direction: targetDir)
-        let sharedTotal: Int64? = matching.isEmpty
-            ? (sharedTotals[currency.rawValue] == nil ? 0 : nil)
-            : (sharedTotals[currency.rawValue] as? KotlinLong)?.int64Value
-        assert(sharedTotal == total, "Shared \(direction) loan balance differs from Swift")
+        return matching.isEmpty ? 0 : (sharedTotals[currency.rawValue] as? KotlinLong)?.int64Value
     }
     #endif
 
@@ -462,6 +487,23 @@ struct LedgerIndex {
             return Money(currency: currency, minorUnits: total)
         }
 
+        #if canImport(LedgerShared)
+        let expenses = expenseTotalsByMonthCategoryCurrency.compactMap { key, amount -> BudgetExpense? in
+            guard key.monthStart == month.start, key.currency == currency else { return nil }
+            return BudgetExpense(
+                categoryId: key.categoryID?.uuidString, currency: key.currency.rawValue,
+                minorUnits: amount, includeAccountInTotals: true
+            )
+        }
+        if let shared = LedgerBudgets.shared.spentForCategory(
+            budgetCategoryId: categoryID.uuidString,
+            currency: currency.rawValue,
+            expenses: expenses,
+            categoriesById: sharedCategories
+        ) {
+            return Money(currency: currency, minorUnits: shared.int64Value)
+        }
+        #endif
         let total = budgetCategoryIDs.reduce(Int64.zero) { total, categoryID in
             total + dataForMonth(
                 month.start,
@@ -470,20 +512,6 @@ struct LedgerIndex {
                 calendar: calendar
             )
         }
-        #if DEBUG && os(iOS)
-        let expenses = expenseTotalsByMonthCategoryCurrency.compactMap { key, amount -> BudgetExpense? in
-            guard key.monthStart == month.start, key.currency == currency else { return nil }
-            return BudgetExpense(
-                categoryId: key.categoryID?.uuidString, currency: key.currency.rawValue,
-                minorUnits: amount, includeAccountInTotals: true
-            )
-        }
-        let shared = LedgerBudgets.shared.spentForCategory(
-            budgetCategoryId: categoryID.uuidString, currency: currency.rawValue,
-            expenses: expenses, categoriesById: sharedCategories
-        )
-        assert(shared?.int64Value == total, "Shared monthly budget spending differs from Swift")
-        #endif
         return Money(
             currency: currency,
             minorUnits: total

@@ -1,6 +1,6 @@
 import Combine
 import Foundation
-#if DEBUG && os(iOS)
+#if canImport(LedgerShared)
 import LedgerShared
 #endif
 
@@ -1057,16 +1057,18 @@ final class LedgerStore: ObservableObject {
         }
 
         var updated = data
-        updated.loans[index].payments.append(payment)
-        #if DEBUG && os(iOS)
+        #if canImport(LedgerShared)
         let principal = loan.startingAmount.minorUnits
-        let settled = LedgerLoans.shared.settledAfterPayment(
-            principal: principal, settled: principal - loan.outstandingAmount.minorUnits,
+        guard LedgerLoans.shared.settledAfterPayment(
+            principal: principal,
+            settled: principal - loan.outstandingAmount.minorUnits,
             payment: payment.amount.minorUnits
-        )
-        assert(settled?.int64Value == principal - updated.loans[index].outstandingAmount.minorUnits,
-               "Shared loan payment differs from Swift")
+        ) != nil else {
+            lastActionStatus = "Enter a payment no greater than the remaining loan balance."
+            return false
+        }
         #endif
+        updated.loans[index].payments.append(payment)
         updated.transactions.append(transaction)
         guard FinanceDataValidator.validate(updated) == nil else {
             lastActionStatus = "The payment could not be saved. Check the account and exchange rate."
@@ -1617,14 +1619,17 @@ final class LedgerStore: ObservableObject {
 
         var updated = data
         if let index = updated.savingsGoals.firstIndex(where: { $0.id == goal.id }) {
-            #if DEBUG && os(iOS)
+            #if canImport(LedgerShared)
             let previous = updated.savingsGoals[index].currentAmount
             if previous.currency == goal.currentAmount.currency, previous != goal.currentAmount,
                previous.minorUnits >= 0 {
-                let saved = LedgerSavings.shared.balanceAfterChange(
-                    saved: previous.minorUnits, change: goal.currentAmount.minorUnits - previous.minorUnits
-                )
-                assert(saved?.int64Value == goal.currentAmount.minorUnits, "Shared savings balance differs from Swift")
+                guard let saved = LedgerSavings.shared.balanceAfterChange(
+                    saved: previous.minorUnits,
+                    change: goal.currentAmount.minorUnits - previous.minorUnits
+                ), saved.int64Value == goal.currentAmount.minorUnits else {
+                    lastActionStatus = "Enter a valid savings goal amount."
+                    return false
+                }
             }
             #endif
             updated.savingsGoals[index] = goal
@@ -2466,18 +2471,7 @@ final class LedgerStore: ObservableObject {
         let spotlightInputsChanged = data.accounts != updated.accounts
             || data.categories != updated.categories
             || data.transactions != updated.transactions
-        #if DEBUG && os(iOS)
-        // Exercise both engines before the sole write. Publish the index only if that write succeeds.
-        let proposedIndex = LedgerIndex(data: updated)
-        for currency in LedgerCurrency.allCases {
-            _ = proposedIndex.availableBalance(for: currency)
-            _ = proposedIndex.lentLoanBalance(for: currency)
-            _ = proposedIndex.borrowedLoanBalance(for: currency)
-        }
-        _ = DashboardSnapshot.make(data: updated, index: proposedIndex, attentionItems: [])
-        #else
         let proposedIndex: LedgerIndex? = nil
-        #endif
         let persisted = storage.save(
             updated,
             expected: data,

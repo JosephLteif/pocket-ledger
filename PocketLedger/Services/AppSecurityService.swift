@@ -103,12 +103,21 @@ final class AppSecurityService: ObservableObject {
     private var passcodeRecord: PasscodeRecord?
 
     init() {
-        let record = Self.readPasscodeRecord()
         let configured = UserDefaults.standard.bool(forKey: Self.passcodeConfiguredKey)
-        let passcodeEnabled = record != nil || configured
-        passcodeRecord = record
-        isPasscodeEnabled = passcodeEnabled
-        biometricsEnabled = passcodeEnabled && UserDefaults.standard.bool(forKey: Self.biometricsEnabledKey)
+        let record = Self.readPasscodeRecord()
+        if !configured && record != nil {
+            // Keychain items survive app uninstall on iOS. If UserDefaults has no
+            // configured flag, this record is an orphan from a deleted install.
+            try? Self.deletePasscodeRecord()
+            passcodeRecord = nil
+            isPasscodeEnabled = false
+            biometricsEnabled = false
+        } else {
+            let passcodeEnabled = record != nil || configured
+            passcodeRecord = record
+            isPasscodeEnabled = passcodeEnabled
+            biometricsEnabled = passcodeEnabled && UserDefaults.standard.bool(forKey: Self.biometricsEnabledKey)
+        }
     }
 
     var availableBiometry: AppBiometry? {
@@ -207,7 +216,8 @@ final class AppSecurityService: ObservableObject {
     }
 
     func refresh() {
-        guard let record = Self.readPasscodeRecord() else { return }
+        guard UserDefaults.standard.bool(forKey: Self.passcodeConfiguredKey),
+              let record = Self.readPasscodeRecord() else { return }
 
         passcodeRecord = record
         isPasscodeEnabled = true

@@ -47,27 +47,45 @@ final class FinanceStorage {
         let attachments: [RecoveryAttachment]
     }
 
+    private static let usedAppGroupKey = "pocketLedger.hasUsedAppGroupStorage"
+
     convenience init(context _: String) {
         let files = FileManager.default
+        let hasUsedAppGroup = UserDefaults.standard.bool(forKey: Self.usedAppGroupKey)
         self.init(
             groupDirectory: files.containerURL(forSecurityApplicationGroupIdentifier: Self.appGroupIdentifier),
             localDirectory: files.urls(for: .applicationSupportDirectory, in: .userDomainMask)
-                .first?.appendingPathComponent("PocketLedger", isDirectory: true)
+                .first?.appendingPathComponent("PocketLedger", isDirectory: true),
+            allowLocalFallbackWithoutGroup: !hasUsedAppGroup
         )
+        if isAppGroupAvailable {
+            UserDefaults.standard.set(true, forKey: Self.usedAppGroupKey)
+        }
     }
 
-    init(groupDirectory: URL?, localDirectory: URL?, payloadVersion: Int = 1) {
+    init(
+        groupDirectory: URL?,
+        localDirectory: URL?,
+        payloadVersion: Int = 1,
+        allowLocalFallbackWithoutGroup: Bool = false
+    ) {
         self.payloadVersion = payloadVersion
         let shared = groupDirectory?.appendingPathComponent("PocketLedger.sqlite")
         let local = localDirectory?.appendingPathComponent("PocketLedger.sqlite")
         // Only reopen a legacy local store after confirming the shared store is absent.
+        // For installs that have never had an App Group container (such as sideloaded
+        // builds without App Group provisioning), fall back to local Application Support.
         let selected: URL?
         do {
             if let shared, try !Self.databaseExists(at: shared),
                let local, try Self.databaseExists(at: local) {
                 selected = local
-            } else {
+            } else if let shared {
                 selected = shared
+            } else if allowLocalFallbackWithoutGroup, let local {
+                selected = local
+            } else {
+                selected = nil
             }
         } catch {
             selected = nil

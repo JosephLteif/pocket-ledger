@@ -19,6 +19,27 @@ final class FinanceStorageTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: local.path).isEmpty)
     }
 
+    func testUnprovisionedAppGroupFallsBackToLocalLedgerWhenExplicitlyAllowed() throws {
+        let local = try temporaryDirectory()
+        let storage = FinanceStorage(
+            groupDirectory: nil,
+            localDirectory: local,
+            allowLocalFallbackWithoutGroup: true
+        )
+        XCTAssertTrue(storage.isPersistent)
+        XCTAssertTrue(storage.isLocalFallback)
+        XCTAssertEqual(storage.load(), .empty)
+        XCTAssertEqual(storage.loadStatus, .empty)
+        XCTAssertTrue(storage.save(.empty))
+        let reopened = FinanceStorage(
+            groupDirectory: nil,
+            localDirectory: local,
+            allowLocalFallbackWithoutGroup: true
+        )
+        _ = reopened.load()
+        XCTAssertEqual(reopened.loadStatus, .loaded)
+    }
+
     func testReopensExistingLocalLedgerOnlyWhenSharedDatabaseIsAbsent() throws {
         let group = try temporaryDirectory()
         let local = try temporaryDirectory()

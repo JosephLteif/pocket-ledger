@@ -24,7 +24,7 @@ fun LedgerSnapshot.monthlyBudgets(
     val archived = saved.values.map { row ->
         val budget = budgets.find { it.id == row.budgetId }
         BudgetUiItem(row.budgetId, row.categoryPath, row.currency, row.allowanceMinor, row.spentMinor,
-            budget?.categoryId.orEmpty(), row.limitMinor ?: row.allowanceMinor, budget?.rollover ?: false)
+            budget?.categoryId.orEmpty(), row.limitMinor ?: row.allowanceMinor, budget?.rollover ?: false, isFrozenHistory = true)
     }
     val active = budgets.filter { it.activeIn(month) && it.id !in saved }
     if (active.isEmpty()) return archived

@@ -66,6 +66,7 @@ data class SavingsGoalUiItem(
     val currency: String,
     val targetMinor: Long,
     val savedMinor: Long,
+    val targetDate: Long? = null,
 )
 
 data class ScheduledUiItem(
@@ -90,6 +91,8 @@ data class TemplateUiItem(
     val amountMinor: Long,
     val isExpense: Boolean,
     val note: String,
+    val categoryId: String? = null,
+    val categoryPath: String? = null,
 )
 
 @Composable
@@ -97,11 +100,12 @@ fun SavingsGoalsScreen(
     items: List<SavingsGoalUiItem>,
     snapshot: LedgerSnapshot,
     balancesHidden: Boolean,
-    onAdd: (name: String, currency: String, targetMinor: Long) -> Unit,
+    onSave: (existingId: String?, name: String, currency: String, targetMinor: Long, targetDate: Long?) -> Unit,
     onContribute: (SavingsGoalUiItem, Long, String?) -> Unit,
     onDelete: (SavingsGoalUiItem) -> Unit,
 ) {
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
+    var editingGoal by remember { mutableStateOf<SavingsGoalUiItem?>(null) }
     var contributeTarget by remember { mutableStateOf<SavingsGoalUiItem?>(null) }
     var deleteTarget by remember { mutableStateOf<SavingsGoalUiItem?>(null) }
 
@@ -110,7 +114,7 @@ fun SavingsGoalsScreen(
             title = "Savings goals",
             subtitle = "Track progress toward savings targets",
             actionLabel = "Add",
-            onAction = { showAddDialog = true },
+            onAction = { editingGoal = null; showAddDialog = true },
         )
         if (items.isEmpty()) {
             MoreFeatureEmptyCard(
@@ -124,6 +128,7 @@ fun SavingsGoalsScreen(
                     payments = snapshot.entries.filter { it.savingsGoalId == goal.id },
                     balancesHidden = balancesHidden,
                     onContribute = { contributeTarget = goal },
+                    onEdit = { editingGoal = goal; showAddDialog = true },
                     onDelete = { deleteTarget = goal },
                 )
             }
@@ -132,10 +137,12 @@ fun SavingsGoalsScreen(
 
     if (showAddDialog) {
         AddSavingsGoalDialog(
-            onDismiss = { showAddDialog = false },
-            onConfirm = { name, currency, targetMinor ->
-                onAdd(name, currency, targetMinor)
+            existing = editingGoal,
+            onDismiss = { showAddDialog = false; editingGoal = null },
+            onConfirm = { name, currency, targetMinor, targetDate ->
+                onSave(editingGoal?.id, name, currency, targetMinor, targetDate)
                 showAddDialog = false
+                editingGoal = null
             },
         )
     }
@@ -168,6 +175,7 @@ private fun SavingsGoalCard(
     payments: List<LedgerEntry>,
     balancesHidden: Boolean,
     onContribute: () -> Unit,
+    onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val colors = LocalLedgerColors.current
@@ -202,7 +210,11 @@ private fun SavingsGoalCard(
                     }
                     Text("${item.currency} · $percentLabel", color = barColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
+                if (item.targetDate != null) {
+                    Text("Target ${formatEpochDate(item.targetDate)}", color = colors.textSecondary, fontSize = 11.sp)
+                }
             }
+            TextButton(onClick = onEdit) { Text("Edit", color = colors.accent, fontSize = 12.sp) }
             if (payments.isEmpty()) IconButton(onClick = onDelete) {
                 Icon(Icons.Filled.Delete, contentDescription = "Delete savings goal", tint = colors.textSecondary)
             }
@@ -244,21 +256,28 @@ private fun SavingsGoalCard(
 
 @Composable
 private fun AddSavingsGoalDialog(
+    existing: SavingsGoalUiItem? = null,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, currency: String, targetMinor: Long) -> Unit,
+    onConfirm: (name: String, currency: String, targetMinor: Long, targetDate: Long?) -> Unit,
 ) {
-    var name by rememberSaveable { mutableStateOf("") }
-    var currency by rememberSaveable { mutableStateOf(MoreSupportedCurrencies.first()) }
-    var targetText by rememberSaveable { mutableStateOf("") }
+    var name by rememberSaveable(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
+    var currency by rememberSaveable(existing?.id) { mutableStateOf(existing?.currency ?: MoreSupportedCurrencies.first()) }
+    var targetText by rememberSaveable(existing?.id) {
+        mutableStateOf(existing?.let { formatAmount(it.targetMinor, it.currency).replace(",", "") }.orEmpty())
+    }
+    var hasTargetDate by rememberSaveable(existing?.id) { mutableStateOf(existing?.targetDate != null) }
+    var targetDate by remember(existing?.id) {
+        mutableStateOf(existing?.targetDate?.let { epochMillisToLocalDate(it) } ?: LocalDate.now().plusMonths(6))
+    }
     val trimmedName = name.trim()
     val targetMinor = remember(targetText, currency) { LedgerMoney.parseMinorUnits(targetText, currency) }
     val canSave = trimmedName.isNotEmpty() && targetMinor != null && targetMinor > 0L
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New savings goal") },
+        title = { Text(if (existing != null) "Edit savings goal" else "New savings goal") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -266,7 +285,9 @@ private fun AddSavingsGoalDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                MoreCurrencyChipRow(selected = currency, onSelect = { currency = it })
+                if (existing == null) {
+                    MoreCurrencyChipRow(selected = currency, onSelect = { currency = it })
+                }
                 OutlinedTextField(
                     value = targetText,
                     onValueChange = { targetText = it },
@@ -275,12 +296,24 @@ private fun AddSavingsGoalDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Set a target date", fontSize = 14.sp)
+                    Switch(checked = hasTargetDate, onCheckedChange = { hasTargetDate = it })
+                }
+                if (hasTargetDate) {
+                    LedgerDatePickerRow("Target date", targetDate, { targetDate = it })
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = { targetMinor?.let { onConfirm(trimmedName, currency, it) } }, enabled = canSave) {
-                Text("Save")
-            }
+            TextButton(
+                onClick = {
+                    targetMinor?.let {
+                        onConfirm(trimmedName, currency, it, if (hasTargetDate) localDateToEpochMillis(targetDate) else null)
+                    }
+                },
+                enabled = canSave,
+            ) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
@@ -538,6 +571,7 @@ private fun AddScheduledDialog(
 fun TemplatesScreen(
     items: List<TemplateUiItem>,
     accounts: List<LedgerAccount>,
+    categories: List<LedgerCategoryEntity> = emptyList(),
     balancesHidden: Boolean,
     onAdd: (LedgerTemplateEntity) -> Unit,
     onUse: (TemplateUiItem) -> Unit,
@@ -545,6 +579,7 @@ fun TemplatesScreen(
 ) {
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var editId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteTarget by remember { mutableStateOf<TemplateUiItem?>(null) }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         MoreFeatureHeaderRow(
@@ -565,7 +600,7 @@ fun TemplatesScreen(
                     balancesHidden = balancesHidden,
                     onUse = { onUse(template) },
                     onEdit = { editId = template.id; showAddDialog = true },
-                    onDelete = { onDelete(template) },
+                    onDelete = { deleteTarget = template },
                 )
             }
         }
@@ -575,11 +610,22 @@ fun TemplatesScreen(
         AddTemplateDialog(
             item = items.firstOrNull { it.id == editId },
             accounts = accounts,
+            categories = categories,
             onDismiss = { showAddDialog = false },
             onConfirm = { item ->
                 onAdd(item)
                 showAddDialog = false
             },
+        )
+    }
+    deleteTarget?.let { target ->
+        LedgerConfirmDialog(
+            title = "Delete ${target.name}?",
+            body = "This template will be removed.",
+            confirmLabel = "Delete",
+            destructive = true,
+            onConfirm = { onDelete(target); deleteTarget = null },
+            onDismiss = { deleteTarget = null },
         )
     }
 }
@@ -598,6 +644,7 @@ private fun TemplateItemCard(
     val meta = buildList {
         add(item.accountName)
         add(if (item.isExpense) "Expense" else "Income")
+        if (!item.categoryPath.isNullOrBlank()) add(item.categoryPath)
         if (item.note.isNotBlank() && item.note.trim() != item.name.trim()) add(item.note.trim())
     }.joinToString(" · ")
 
@@ -646,15 +693,17 @@ private fun TemplateItemCard(
 private fun AddTemplateDialog(
     item: TemplateUiItem?,
     accounts: List<LedgerAccount>,
+    categories: List<LedgerCategoryEntity>,
     onDismiss: () -> Unit,
     onConfirm: (LedgerTemplateEntity) -> Unit,
 ) {
     val selectableAccounts = remember(accounts) { accounts.filter { !it.isArchived }.ifEmpty { accounts } }
-    var name by rememberSaveable { mutableStateOf(item?.name.orEmpty()) }
-    var selectedAccountId by rememberSaveable { mutableStateOf(item?.accountId ?: selectableAccounts.firstOrNull()?.id.orEmpty()) }
-    var isExpense by rememberSaveable { mutableStateOf(item?.isExpense ?: true) }
-    var amountText by rememberSaveable { mutableStateOf(item?.let { formatRawMinorInput(it.amountMinor, it.currency) }.orEmpty()) }
-    var note by rememberSaveable { mutableStateOf(item?.note.orEmpty()) }
+    var name by rememberSaveable(item?.id) { mutableStateOf(item?.name.orEmpty()) }
+    var selectedAccountId by rememberSaveable(item?.id) { mutableStateOf(item?.accountId ?: selectableAccounts.firstOrNull()?.id.orEmpty()) }
+    var isExpense by rememberSaveable(item?.id) { mutableStateOf(item?.isExpense ?: true) }
+    var categoryId by rememberSaveable(item?.id) { mutableStateOf(item?.categoryId) }
+    var amountText by rememberSaveable(item?.id) { mutableStateOf(item?.let { formatRawMinorInput(it.amountMinor, it.currency) }.orEmpty()) }
+    var note by rememberSaveable(item?.id) { mutableStateOf(item?.note.orEmpty()) }
 
     val trimmedName = name.trim()
     val selectedAccount = selectableAccounts.firstOrNull { it.id == selectedAccountId }
@@ -681,6 +730,15 @@ private fun AddTemplateDialog(
                     onSelect = { selectedAccountId = it },
                 )
                 TransactionTypeChipRow(isExpense = isExpense, onSelect = { isExpense = it })
+                if (isExpense) {
+                    CategoryBreadcrumbPickerField(
+                        label = "Category",
+                        categories = categories,
+                        selectedCategoryId = categoryId,
+                        allowNone = true,
+                        onSelect = { categoryId = it },
+                    )
+                }
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { amountText = it },
@@ -702,8 +760,11 @@ private fun AddTemplateDialog(
             TextButton(
                 onClick = {
                     if (selectedAccount != null && parsedAmount != null) {
-                        onConfirm(LedgerTemplateEntity(item?.id ?: UUID.randomUUID().toString(), trimmedName,
-                            selectedAccount.id, parsedAmount, isExpense, note.trim()))
+                        onConfirm(LedgerTemplateEntity(
+                            item?.id ?: UUID.randomUUID().toString(), trimmedName,
+                            selectedAccount.id, parsedAmount, isExpense, note.trim(),
+                            if (isExpense) categoryId else null,
+                        ))
                     }
                 },
                 enabled = canSave,

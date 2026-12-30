@@ -207,6 +207,7 @@ enum class TxPeriodPreset(val label: String) {
     LAST_30_DAYS("Last 30 days"),
     THIS_YEAR("This year"),
     ALL_TIME("All time"),
+    CUSTOM("Custom range"),
 }
 
 enum class TxTypeFilter(val label: String) {
@@ -224,6 +225,8 @@ data class TxFilterState(
     val accountId: String? = null,
     val categoryId: String? = null,
     val needsReceiptOnly: Boolean = false,
+    val customStartMillis: Long? = null,
+    val customEndMillis: Long? = null,
 )
 
 fun filterLedgerEntries(
@@ -234,7 +237,13 @@ fun filterLedgerEntries(
     receiptEntryIds: Set<String> = emptySet(),
 ): List<LedgerEntry> {
     val needle = state.query.trim().lowercase()
-    val bounds = periodBoundsMillis(state.period)
+    val bounds = if (state.period == TxPeriodPreset.CUSTOM) {
+        val start = state.customStartMillis
+        val end = state.customEndMillis?.let { it + 86_400_000L }
+        start to end
+    } else {
+        periodBoundsMillis(state.period)
+    }
     return entries.filter { entry ->
         matchesType(entry, state.type) &&
             matchesPeriod(entry.createdAt, bounds) &&
@@ -296,7 +305,7 @@ private fun periodBoundsMillis(period: TxPeriodPreset): Pair<Long?, Long?> {
             val end = (start.clone() as Calendar).apply { add(Calendar.YEAR, 1) }
             start.timeInMillis to end.timeInMillis
         }
-        TxPeriodPreset.ALL_TIME -> null to null
+        TxPeriodPreset.ALL_TIME, TxPeriodPreset.CUSTOM -> null to null
     }
 }
 
@@ -354,8 +363,41 @@ fun TransactionFilterSheet(
                 options = TxPeriodPreset.entries,
                 selected = draft.period,
                 optionLabel = { it.label },
-                onSelect = { draft = draft.copy(period = it) },
+                onSelect = { next ->
+                    val todayStart = localDateToEpochMillis(java.time.LocalDate.now())
+                    draft = if (next == TxPeriodPreset.CUSTOM) {
+                        draft.copy(
+                            period = next,
+                            customStartMillis = draft.customStartMillis ?: localDateToEpochMillis(java.time.LocalDate.now().withDayOfMonth(1)),
+                            customEndMillis = draft.customEndMillis ?: todayStart,
+                        )
+                    } else {
+                        draft.copy(period = next)
+                    }
+                },
             )
+            if (draft.period == TxPeriodPreset.CUSTOM) {
+                val fromDate = draft.customStartMillis?.let { epochMillisToLocalDate(it) } ?: java.time.LocalDate.now().withDayOfMonth(1)
+                val toDate = draft.customEndMillis?.let { epochMillisToLocalDate(it) } ?: java.time.LocalDate.now()
+                LedgerDatePickerRow(
+                    label = "From",
+                    date = fromDate,
+                    onDateSelected = { picked ->
+                        val startMillis = localDateToEpochMillis(picked)
+                        val endMillis = draft.customEndMillis?.coerceAtLeast(startMillis) ?: startMillis
+                        draft = draft.copy(customStartMillis = startMillis, customEndMillis = endMillis)
+                    },
+                )
+                LedgerDatePickerRow(
+                    label = "To",
+                    date = toDate,
+                    onDateSelected = { picked ->
+                        val endMillis = localDateToEpochMillis(picked)
+                        val startMillis = draft.customStartMillis?.coerceAtMost(endMillis) ?: endMillis
+                        draft = draft.copy(customStartMillis = startMillis, customEndMillis = endMillis)
+                    },
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -531,6 +573,16 @@ fun GlobalSearchTab(
     onOpenAccount: (LedgerAccount) -> Unit,
     onOpenEntry: (LedgerEntry) -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("pocket_ledger_prefs", android.content.Context.MODE_PRIVATE) }
+    var savedSearches by remember {
+        val raw = prefs.getString("saved_searches_v1", "").orEmpty()
+        mutableStateOf(raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.distinct())
+    }
+    fun persistSearches(list: List<String>) {
+        savedSearches = list
+        prefs.edit().putString("saved_searches_v1", list.joinToString("\n")).apply()
+    }
     var query by rememberSaveable { mutableStateOf("") }
     val needle = query.trim().lowercase()
     val accountsById = remember(snapshot.accounts) { snapshot.accounts.associateBy { it.id } }
@@ -567,6 +619,37 @@ fun GlobalSearchTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         GlobalSearchField(query = query, onQueryChange = { query = it })
+        if (needle.isNotEmpty() && savedSearches.none { it.equals(query.trim(), ignoreCase = true) }) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = {
+                    val trimmed = query.trim()
+                    if (trimmed.isNotEmpty()) {
+                        persistSearches((listOf(trimmed) + savedSearches).distinct().take(8))
+                    }
+                }) {
+                    Text("Save search", color = LocalLedgerColors.current.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        if (savedSearches.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(savedSearches, key = { it }) { saved ->
+                    FilterChip(
+                        selected = query.trim().equals(saved, ignoreCase = true),
+                        onClick = { query = saved },
+                        label = { Text(saved, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { persistSearches(savedSearches.filterNot { it == saved }) },
+                                modifier = Modifier.size(18.dp),
+                            ) {
+                                Icon(Icons.Filled.Clear, contentDescription = "Remove saved search", modifier = Modifier.size(14.dp))
+                            }
+                        },
+                    )
+                }
+            }
+        }
         if (needle.isEmpty()) {
             SearchPromptCard()
         } else if (
@@ -660,7 +743,7 @@ private fun SearchAccountsCard(
 ) {
     val colors = LocalLedgerColors.current
     LedgerCard {
-        Text("Accounts", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text("Accounts (${accounts.size})", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         accounts.forEachIndexed { index, account ->
             if (index > 0) HorizontalDivider(color = colors.divider)
@@ -707,7 +790,7 @@ private fun SearchTransactionsCard(
 ) {
     val colors = LocalLedgerColors.current
     LedgerCard {
-        Text("Transactions", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text("Transactions (${entries.size})", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         entries.forEachIndexed { index, entry ->
             if (index > 0) HorizontalDivider(color = colors.divider)
@@ -725,7 +808,7 @@ private fun SearchTransactionsCard(
 private fun SearchLoansCard(loans: List<LedgerLoanEntity>, balancesHidden: Boolean) {
     val colors = LocalLedgerColors.current
     LedgerCard {
-        Text("Loans", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text("Loans (${loans.size})", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         loans.forEachIndexed { index, loan ->
             if (index > 0) HorizontalDivider(color = colors.divider)
@@ -756,7 +839,7 @@ private fun SearchLoansCard(loans: List<LedgerLoanEntity>, balancesHidden: Boole
 private fun SearchCategoriesCard(categories: List<LedgerCategoryEntity>) {
     val colors = LocalLedgerColors.current
     LedgerCard {
-        Text("Categories", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text("Categories (${categories.size})", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         categories.forEachIndexed { index, category ->
             if (index > 0) HorizontalDivider(color = colors.divider)

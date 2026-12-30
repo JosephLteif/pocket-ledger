@@ -43,10 +43,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -133,7 +135,11 @@ private fun isValidPin(pin: String): Boolean =
     pin.length in MIN_PIN_LENGTH..MAX_PIN_LENGTH && pin.all { it in '0'..'9' }
 
 @Composable
-fun AppLockOverlay(verify: (String) -> Boolean, onBiometricUnlock: () -> Unit) {
+fun AppLockOverlay(
+    verify: (String) -> Boolean,
+    onBiometricUnlock: () -> Unit,
+    remainingLockoutSeconds: () -> Long = { 0L },
+) {
     val activity = LocalActivity.current as FragmentActivity
     val biometric = remember(activity) {
         activity.lockPrefs().getBoolean(BIOMETRICS, false) && activity.supportsBiometrics()
@@ -151,12 +157,31 @@ fun AppLockOverlay(verify: (String) -> Boolean, onBiometricUnlock: () -> Unit) {
     val colors = LocalLedgerColors.current
     var pinInput by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var lockoutRemaining by remember { mutableStateOf(remainingLockoutSeconds()) }
+
+    LaunchedEffect(lockoutRemaining) {
+        if (lockoutRemaining > 0L) {
+            delay(1000L)
+            lockoutRemaining = remainingLockoutSeconds()
+        }
+    }
 
     val attemptUnlock = {
-        if (verify(pinInput)) {
+        val wait = remainingLockoutSeconds()
+        if (wait > 0L) {
+            lockoutRemaining = wait
+            errorMessage = "Too many attempts. Try again in ${wait}s."
+            pinInput = ""
+        } else if (verify(pinInput)) {
             errorMessage = null
         } else {
-            errorMessage = "Check your PIN. After 5 attempts, wait 30 seconds."
+            val nextWait = remainingLockoutSeconds()
+            lockoutRemaining = nextWait
+            errorMessage = if (nextWait > 0L) {
+                "Too many attempts. Try again in ${nextWait}s."
+            } else {
+                "Check your PIN. After 5 attempts, wait 30 seconds."
+            }
             pinInput = ""
         }
     }
@@ -170,7 +195,8 @@ fun AppLockOverlay(verify: (String) -> Boolean, onBiometricUnlock: () -> Unit) {
                 LedgerCard {
                     AppLockOverlayContent(
                         pinInput = pinInput,
-                        errorMessage = errorMessage,
+                        errorMessage = if (lockoutRemaining > 0L) "Locked — try again in ${lockoutRemaining}s." else errorMessage,
+                        lockedOut = lockoutRemaining > 0L,
                         onPinChange = { next ->
                             pinInput = sanitizePinInput(next)
                             if (errorMessage != null) errorMessage = null
@@ -194,6 +220,7 @@ fun AppLockOverlay(verify: (String) -> Boolean, onBiometricUnlock: () -> Unit) {
 private fun AppLockOverlayContent(
     pinInput: String,
     errorMessage: String?,
+    lockedOut: Boolean,
     onPinChange: (String) -> Unit,
     onUnlock: () -> Unit,
     onBiometric: (() -> Unit)?,
@@ -225,9 +252,10 @@ private fun AppLockOverlayContent(
             fontSize = 13.sp,
             textAlign = TextAlign.Center,
         )
-        PinInputField(pin = pinInput, errorMessage = errorMessage, onPinChange = onPinChange, onDone = onUnlock)
+        PinInputField(pin = pinInput, errorMessage = errorMessage, onPinChange = onPinChange, onDone = onUnlock, enabled = !lockedOut)
         Button(
             onClick = onUnlock,
+            enabled = !lockedOut,
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(
                 containerColor = colors.accent,
@@ -244,21 +272,25 @@ private fun AppLockOverlayContent(
 fun AppLockSettingsDialog(
     isEnabled: Boolean,
     dismiss: () -> Unit,
+    verifyCurrentPin: (String) -> Boolean = { true },
     onSetPin: (String?, Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val supported = remember(context) { context.supportsBiometrics() }
     var biometric by remember { mutableStateOf(supported && context.lockPrefs().getBoolean(BIOMETRICS, false)) }
     val colors = LocalLedgerColors.current
+    var currentPinInput by remember { mutableStateOf("") }
     var pinInput by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     val savePin = {
-        if (isValidPin(pinInput)) {
+        if (isEnabled && !verifyCurrentPin(currentPinInput)) {
+            errorMessage = "Current PIN is incorrect."
+        } else if (isValidPin(pinInput)) {
             onSetPin(pinInput, biometric)
             dismiss()
         } else {
-            errorMessage = "Enter 4 to 6 digits."
+            errorMessage = "Enter 4 to 6 digits for the new PIN."
         }
     }
 
@@ -272,13 +304,25 @@ fun AppLockSettingsDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = if (isEnabled) {
-                        "App Lock is enabled. Enter a new 4–6 digit PIN to update it, or disable it."
+                        "Verify your current PIN to update or disable App Lock."
                     } else {
                         "Protect Pocket Ledger on this device with a 4–6 digit PIN."
                     },
                     color = colors.textSecondary,
                     fontSize = 13.sp,
                 )
+                if (isEnabled) {
+                    PinInputField(
+                        pin = currentPinInput,
+                        errorMessage = null,
+                        onPinChange = { next ->
+                            currentPinInput = sanitizePinInput(next)
+                            if (errorMessage != null) errorMessage = null
+                        },
+                        onDone = savePin,
+                        label = "Current PIN",
+                    )
+                }
                 if (supported) Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = biometric, onCheckedChange = { biometric = it })
                     Text("Allow biometric unlock")
@@ -291,6 +335,7 @@ fun AppLockSettingsDialog(
                         if (errorMessage != null) errorMessage = null
                     },
                     onDone = savePin,
+                    label = if (isEnabled) "New 4–6 digit PIN" else "4–6 digit PIN",
                 )
             }
         },
@@ -302,7 +347,14 @@ fun AppLockSettingsDialog(
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (isEnabled) {
-                    TextButton(onClick = { onSetPin(null, false); dismiss() }) {
+                    TextButton(onClick = {
+                        if (!verifyCurrentPin(currentPinInput)) {
+                            errorMessage = "Enter your current PIN to disable App Lock."
+                        } else {
+                            onSetPin(null, false)
+                            dismiss()
+                        }
+                    }) {
                         Text("Disable", color = colors.expense, fontWeight = FontWeight.Medium)
                     }
                 }
@@ -320,13 +372,16 @@ private fun PinInputField(
     errorMessage: String?,
     onPinChange: (String) -> Unit,
     onDone: () -> Unit,
+    label: String = "4–6 digit PIN",
+    enabled: Boolean = true,
 ) {
     val colors = LocalLedgerColors.current
     Column(modifier = Modifier.fillMaxWidth()) {
         OutlinedTextField(
             value = pin,
             onValueChange = onPinChange,
-            label = { Text("4–6 digit PIN") },
+            enabled = enabled,
+            label = { Text(label) },
             singleLine = true,
             isError = errorMessage != null,
             visualTransformation = PasswordVisualTransformation(),

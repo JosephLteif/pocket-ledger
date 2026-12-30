@@ -70,10 +70,75 @@ private fun <I> documentLauncher(contract: ActivityResultContract<I, Uri?>, onRe
     return rememberLauncherForActivityResult(contract) { pending = it }
 }
 
+fun mergeSnapshots(current: LedgerSnapshot, incoming: LedgerSnapshot): LedgerSnapshot {
+    fun <T, K> mergeBy(base: List<T>, extra: List<T>, key: (T) -> K): List<T> {
+        val seen = base.map(key).toHashSet()
+        return base + extra.filter { seen.add(key(it)) }
+    }
+    return LedgerSnapshot(
+        accounts = mergeBy(current.accounts, incoming.accounts) { it.id },
+        entries = mergeBy(current.entries, incoming.entries) { it.id }.sortedByDescending { it.createdAt },
+        categories = mergeBy(current.categories, incoming.categories) { it.id },
+        budgets = mergeBy(current.budgets, incoming.budgets) { it.id },
+        loans = mergeBy(current.loans, incoming.loans) { it.id },
+        loanPayments = mergeBy(current.loanPayments, incoming.loanPayments) { it.id },
+        exchangeRates = mergeBy(current.exchangeRates, incoming.exchangeRates) { it.id },
+        savingsGoals = mergeBy(current.savingsGoals, incoming.savingsGoals) { it.id },
+        schedules = mergeBy(current.schedules, incoming.schedules) { it.id },
+        templates = mergeBy(current.templates, incoming.templates) { it.id },
+        loanContacts = mergeBy(current.loanContacts, incoming.loanContacts) { it.id },
+        budgetHistory = mergeBy(current.budgetHistory, incoming.budgetHistory) { it.budgetId to it.month },
+        budgetLimits = mergeBy(current.budgetLimits, incoming.budgetLimits) { it.budgetId to it.month },
+        receipts = mergeBy(current.receipts, incoming.receipts) { it.id },
+        archive = current.archive ?: incoming.archive,
+        metalPurchases = mergeBy(current.metalPurchases, incoming.metalPurchases) { it.id },
+        metalSales = mergeBy(current.metalSales, incoming.metalSales) { it.id },
+        metalPrices = mergeBy(current.metalPrices, incoming.metalPrices) { it.accountId to it.metal.lowercase() },
+        investmentEntries = mergeBy(current.investmentEntries, incoming.investmentEntries) { it.id },
+    )
+}
+
+fun exportEntriesAsCsv(snapshot: LedgerSnapshot): String {
+    val accountsById = snapshot.accounts.associateBy { it.id }
+    val categoriesById = snapshot.categories.associateBy { it.id }
+    val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+    val sb = StringBuilder()
+    sb.appendLine("Date,Type,Account,Currency,Amount,Category,Note")
+    snapshot.entries.sortedByDescending { it.createdAt }.forEach { entry ->
+        val acc = accountsById[entry.accountId]
+        val cur = acc?.currency ?: "USD"
+        val type = when {
+            entry.isTransfer -> "Transfer"
+            entry.isExpense -> "Expense"
+            else -> "Income"
+        }
+        val signedMinor = if (entry.isExpense) -entry.amountMinor else entry.amountMinor
+        val amountStr = formatRawMinorInput(signedMinor, cur)
+        val catName = entry.categoryId?.let { categoriesById[it]?.name }.orEmpty()
+        val row = listOf(
+            fmt.format(java.util.Date(entry.createdAt)),
+            type,
+            acc?.name.orEmpty(),
+            cur,
+            amountStr,
+            catName,
+            entry.note,
+        ).joinToString(",") { csvEscape(it) }
+        sb.appendLine(row)
+    }
+    return sb.toString()
+}
+
+private fun csvEscape(value: String): String {
+    if (value.none { it == ',' || it == '"' || it == '\n' || it == '\r' }) return value
+    return "\"" + value.replace("\"", "\"\"") + "\""
+}
+
 @Composable
 fun ImportBackupScreen(
     snapshot: LedgerSnapshot,
     onImportJson: suspend (String) -> String,
+    onMergeJson: suspend (String) -> String = onImportJson,
     onEraseLedger: () -> Unit = {},
 ) {
     val colors = LocalLedgerColors.current
@@ -82,6 +147,7 @@ fun ImportBackupScreen(
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<Pair<String, LedgerSnapshot>?>(null) }
+    var restoreAsMerge by remember { mutableStateOf(false) }
     var confirmEraseStep by remember { mutableStateOf(0) }
 
     val save = documentLauncher(CreateDocument("application/json")) { uri ->
@@ -98,6 +164,24 @@ fun ImportBackupScreen(
                 throw e
             } catch (_: Exception) {
                 "Could not export this ledger. Check storage and backup size."
+            } finally {
+                busy = false
+            }
+        }
+    }
+    val saveCsv = documentLauncher(CreateDocument("text/csv")) { uri ->
+        scope.launch {
+            busy = true
+            status = try {
+                withContext(Dispatchers.IO) {
+                    val bytes = exportEntriesAsCsv(snapshot).toByteArray()
+                    resolver.writeDocument(uri, bytes)
+                }
+                "CSV exported (${snapshot.entries.size} rows)."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                "Could not export CSV."
             } finally {
                 busy = false
             }
@@ -135,25 +219,36 @@ fun ImportBackupScreen(
                 fontSize = 13.sp,
             )
             androidx.compose.foundation.layout.Spacer(Modifier.height(10.dp))
-            Button(onClick = { save.launch("PocketLedger.pocketledger") }, enabled = !busy) {
-                Text("Save full backup")
+            Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { save.launch("PocketLedger.pocketledger") }, enabled = !busy) {
+                    Text("Save full backup")
+                }
+                OutlinedButton(onClick = { saveCsv.launch("PocketLedger-Transactions.csv") }, enabled = !busy && snapshot.entries.isNotEmpty()) {
+                    Text("Export CSV")
+                }
             }
         }
         LedgerCard {
             Text("Restore from backup", color = colors.textPrimary, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
             androidx.compose.foundation.layout.Spacer(Modifier.height(4.dp))
             Text(
-                "Restore a complete v1 backup (.pocketledger or .json) into an empty ledger. Maximum 12 MiB total.",
+                if (snapshot.isEmptyForImport()) {
+                    "Restore a complete v1 backup (.pocketledger or .json) into this empty ledger. Maximum 12 MiB total."
+                } else {
+                    "Merge a v1 backup (.pocketledger or .json) into your current ledger (skipping existing IDs), or erase first for a clean restore."
+                },
                 color = colors.textSecondary,
                 fontSize = 13.sp,
             )
             androidx.compose.foundation.layout.Spacer(Modifier.height(10.dp))
-            OutlinedButton(onClick = { restore.launch(arrayOf("*/*")) }, enabled = !busy && snapshot.isEmptyForImport()) {
-                Text("Choose backup file")
-            }
-            if (!snapshot.isEmptyForImport()) {
-                androidx.compose.foundation.layout.Spacer(Modifier.height(6.dp))
-                Text("Erase existing ledger data below before restoring a backup.", color = colors.textSecondary, fontSize = 12.sp)
+            OutlinedButton(
+                onClick = {
+                    restoreAsMerge = !snapshot.isEmptyForImport()
+                    restore.launch(arrayOf("*/*"))
+                },
+                enabled = !busy,
+            ) {
+                Text(if (snapshot.isEmptyForImport()) "Choose backup file" else "Merge backup file")
             }
         }
         if (!snapshot.isEmptyForImport()) {
@@ -180,14 +275,18 @@ fun ImportBackupScreen(
 
     pendingRestore?.let { (json, preview) ->
         LedgerConfirmDialog(
-            title = "Restore backup?",
-            body = "Ready to restore ${preview.accounts.size} accounts, ${preview.entries.size} entries, ${preview.loans.size} loans, ${preview.budgets.size} budgets, and ${preview.receipts.size} receipts.",
-            confirmLabel = "Restore",
+            title = if (restoreAsMerge) "Merge backup into ledger?" else "Restore backup?",
+            body = if (restoreAsMerge) {
+                "Will merge new records from ${preview.accounts.size} accounts, ${preview.entries.size} entries, ${preview.loans.size} loans, ${preview.budgets.size} budgets, and ${preview.receipts.size} receipts. Existing IDs are kept."
+            } else {
+                "Ready to restore ${preview.accounts.size} accounts, ${preview.entries.size} entries, ${preview.loans.size} loans, ${preview.budgets.size} budgets, and ${preview.receipts.size} receipts."
+            },
+            confirmLabel = if (restoreAsMerge) "Merge" else "Restore",
             onConfirm = {
                 pendingRestore = null
                 scope.launch {
                     busy = true
-                    status = onImportJson(json)
+                    status = if (restoreAsMerge) onMergeJson(json) else onImportJson(json)
                     busy = false
                 }
             },
@@ -226,10 +325,27 @@ fun ReceiptAttachments(
     onAdd: (LedgerReceiptEntity) -> Unit,
     onRemove: (LedgerReceiptEntity) -> Unit,
 ) {
+    ReceiptAttachments(
+        entryId = entry.id,
+        receipts = receipts,
+        onAdd = onAdd,
+        onRemove = onRemove,
+        subtitle = "Receipts · Changes save immediately",
+    )
+}
+
+@Composable
+fun ReceiptAttachments(
+    entryId: String,
+    receipts: List<LedgerReceiptEntity>,
+    onAdd: (LedgerReceiptEntity) -> Unit,
+    onRemove: (LedgerReceiptEntity) -> Unit,
+    subtitle: String = "Receipts · Changes save immediately",
+) {
     val resolver = LocalContext.current.contentResolver
     val scope = rememberCoroutineScope()
-    var error by remember(entry.id) { mutableStateOf("") }
-    var selected by rememberSaveable(entry.id) { mutableStateOf<String?>(null) }
+    var error by remember(entryId) { mutableStateOf("") }
+    var selected by rememberSaveable(entryId) { mutableStateOf<String?>(null) }
     val save = documentLauncher(CreateDocument("application/octet-stream")) { uri ->
         val receipt = receipts.firstOrNull { it.id == selected }
         if (receipt != null) scope.launch {
@@ -252,7 +368,7 @@ fun ReceiptAttachments(
                     val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                         if (it.moveToFirst()) it.getString(0) else null
                     }?.substringAfterLast('/')?.substringAfterLast('\\')?.take(255)
-                    LedgerReceiptEntity(UUID.randomUUID().toString(), entry.id,
+                    LedgerReceiptEntity(UUID.randomUUID().toString(), entryId,
                         name?.takeIf { it.isNotBlank() } ?: "Receipt", type,
                         resolver.readDocument(uri, MAX_RECEIPT_BYTES))
                 }
@@ -266,7 +382,7 @@ fun ReceiptAttachments(
         }
     }
     Column(Modifier.fillMaxWidth()) {
-        Text("Receipts · Changes save immediately")
+        Text(subtitle)
         receipts.forEach { receipt ->
             Text(receipt.fileName)
             Row {

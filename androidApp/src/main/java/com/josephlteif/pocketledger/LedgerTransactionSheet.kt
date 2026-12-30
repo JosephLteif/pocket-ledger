@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
@@ -22,17 +23,21 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import java.util.UUID
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +74,20 @@ private enum class ScheduleFrequency(val code: String, val label: String) {
     YEARLY("YEARLY", "Yearly"),
 }
 
+data class SplitLegInput(
+    val account: LedgerAccount,
+    val amountMinor: Long,
+    val isExpense: Boolean,
+    val categoryId: String?,
+)
+
+private data class SplitLegDraft(
+    val id: String,
+    val accountId: String,
+    val amountText: String,
+    val categoryId: String?,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TransactionEditorSheet(
@@ -79,7 +98,10 @@ fun TransactionEditorSheet(
     busy: Boolean,
     error: String?,
     dismiss: () -> Unit,
-    onSaveEntry: (existing: LedgerEntry?, account: LedgerAccount, isExpense: Boolean, amountMinor: Long, note: String, categoryId: String?, createdAt: Long) -> Unit,
+    onSaveEntry: (existing: LedgerEntry?, account: LedgerAccount, isExpense: Boolean, amountMinor: Long, note: String, categoryId: String?, createdAt: Long, pendingReceipts: List<LedgerReceiptEntity>) -> Unit,
+    onSaveSplitTransaction: (legs: List<SplitLegInput>, note: String, createdAt: Long, pendingReceipts: List<LedgerReceiptEntity>) -> Unit,
+    onDuplicateEntry: (LedgerEntry) -> Unit,
+    onSaveAsTemplate: (LedgerTemplateEntity) -> Unit,
     onDeleteEntry: (LedgerEntry) -> Unit,
     receipts: List<LedgerReceiptEntity>,
     onAddReceipt: (LedgerReceiptEntity) -> Unit,
@@ -95,24 +117,46 @@ fun TransactionEditorSheet(
     val selectableAccounts = if (isEditing) accounts else activeAccounts
     val hasTransferPair = activeAccounts.size >= 2
     val initialAccount = resolveInitialAccount(form, accounts, activeAccounts)
+    val initialAmountStr = remember(form.mode, form.entry?.id, initialAccount?.currency) {
+        form.entry?.let { formatRawMinorInput(it.amountMinor, initialAccount?.currency ?: "USD") }.orEmpty()
+    }
+    val initialDate = remember(form.mode, form.entry?.id) {
+        form.entry?.createdAt?.takeIf { it > 0L }?.let { epochMillisToLocalDate(it) } ?: java.time.LocalDate.now()
+    }
 
     var kind by rememberSaveable(form.mode, form.entry?.id) { mutableStateOf(initialTxKind(form)) }
     var isScheduled by rememberSaveable(form.mode, form.entry?.id) { mutableStateOf(false) }
     var frequency by rememberSaveable(form.mode, form.entry?.id) { mutableStateOf(ScheduleFrequency.MONTHLY) }
     var fromId by rememberSaveable(form.mode, form.entry?.id, form.account?.id) { mutableStateOf(initialAccount?.id.orEmpty()) }
-    var amount by rememberSaveable(form.mode, form.entry?.id) {
-        mutableStateOf(form.entry?.let { formatRawMinorInput(it.amountMinor, initialAccount?.currency ?: "USD") }.orEmpty())
-    }
+    var amount by rememberSaveable(form.mode, form.entry?.id) { mutableStateOf(initialAmountStr) }
     var categoryId by rememberSaveable(form.mode, form.entry?.id) { mutableStateOf(form.entry?.categoryId) }
     var note by rememberSaveable(form.mode, form.entry?.id) { mutableStateOf(form.entry?.note.orEmpty()) }
-    var selectedDate by remember(form.mode, form.entry?.id) {
+    var selectedDate by remember(form.mode, form.entry?.id) { mutableStateOf(initialDate) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    var showSaveTemplateDialog by remember { mutableStateOf(false) }
+    var templateSavedNotice by remember { mutableStateOf(false) }
+
+    val newEntryId = remember(form.mode, form.entry?.id) { UUID.randomUUID().toString() }
+    var pendingReceipts by remember(form.mode, form.entry?.id) { mutableStateOf<List<LedgerReceiptEntity>>(emptyList()) }
+
+    var isSplit by rememberSaveable(form.mode, form.entry?.id) { mutableStateOf(false) }
+    var splitLegs by remember(form.mode, form.entry?.id) {
+        val firstAcc = initialAccount?.id.orEmpty()
+        val secondAcc = activeAccounts.firstOrNull { it.id != firstAcc }?.id ?: firstAcc
         mutableStateOf(
-            form.entry?.createdAt?.takeIf { it > 0L }?.let { epochMillisToLocalDate(it) } ?: java.time.LocalDate.now(),
+            listOf(
+                SplitLegDraft(UUID.randomUUID().toString(), firstAcc, "", null),
+                SplitLegDraft(UUID.randomUUID().toString(), secondAcc, "", null),
+            ),
         )
     }
-    var confirmDelete by remember { mutableStateOf(false) }
+    var hasReturnedChange by rememberSaveable(form.mode, form.entry?.id) { mutableStateOf(false) }
+    var returnAccountId by rememberSaveable(form.mode, form.entry?.id) { mutableStateOf(initialAccount?.id.orEmpty()) }
+    var returnAmountText by rememberSaveable(form.mode, form.entry?.id) { mutableStateOf("") }
 
     val fromAccount = selectableAccounts.firstOrNull { it.id == fromId } ?: initialAccount
+    val returnAccount = activeAccounts.firstOrNull { it.id == returnAccountId } ?: fromAccount
     val transferPeers = activeAccounts.filter { fromAccount != null && it.id != fromAccount.id }
     var toId by rememberSaveable(fromAccount?.id) { mutableStateOf(transferPeers.firstOrNull()?.id.orEmpty()) }
     val toAccount = transferPeers.firstOrNull { it.id == toId } ?: transferPeers.firstOrNull()
@@ -135,16 +179,48 @@ fun TransactionEditorSheet(
     val separator = DecimalFormatSymbols.getInstance().decimalSeparator
     val minor = parseSheetAmount(amount, currency, separator)
     val amountError = validateSheetAmount(amount, currency, minor)
+    val returnMinor = if (hasReturnedChange && returnAccount != null) {
+        parseSheetAmount(returnAmountText, returnAccount.currency, separator)
+    } else null
+    val parsedSplitLegs = if (isSplit) {
+        splitLegs.mapNotNull { leg ->
+            val acc = activeAccounts.firstOrNull { it.id == leg.accountId } ?: return@mapNotNull null
+            val legMinor = parseSheetAmount(leg.amountText, acc.currency, separator) ?: return@mapNotNull null
+            if (legMinor <= 0L) return@mapNotNull null
+            SplitLegInput(acc, legMinor, kind == TxKind.EXPENSE, leg.categoryId ?: categoryId)
+        }
+    } else emptyList()
     val convertedToMinor = crossCurrencyPair?.let { (fromCur, toCur) ->
         computeConvertedToMinor(minor, fromCur, toCur, rateText, separator)
     }
     val hasValidRate = crossCurrencyPair?.let { (fromCur, toCur) ->
         isValidExchangeRate(fromCur, toCur, rateText, separator)
     } ?: true
-    val valid = isSheetValid(kind, minor, amountError, fromAccount, toAccount, convertedToMinor)
+    val valid = if (isSplit && !isEditing && !isScheduled && kind != TxKind.TRANSFER) {
+        parsedSplitLegs.size == splitLegs.size && parsedSplitLegs.size >= 2
+    } else {
+        val baseValid = isSheetValid(kind, minor, amountError, fromAccount, toAccount, convertedToMinor)
+        if (hasReturnedChange && !isEditing && !isScheduled && kind == TxKind.EXPENSE) {
+            baseValid && returnAccount != null && returnMinor != null && returnMinor > 0L
+        } else {
+            baseValid
+        }
+    }
+    val isDirty = amount != initialAmountStr ||
+        note != form.entry?.note.orEmpty() ||
+        categoryId != form.entry?.categoryId ||
+        fromId != initialAccount?.id.orEmpty() ||
+        selectedDate != initialDate ||
+        isSplit ||
+        hasReturnedChange ||
+        pendingReceipts.isNotEmpty()
+
+    val requestClose: () -> Unit = {
+        if (isDirty && !busy) confirmDiscard = true else dismiss()
+    }
 
     ModalBottomSheet(
-        onDismissRequest = dismiss,
+        onDismissRequest = requestClose,
         sheetState = sheetState,
         containerColor = colors.background,
     ) {
@@ -162,9 +238,8 @@ fun TransactionEditorSheet(
                 title = if (isEditing) "Edit transaction" else "New transaction",
                 canSave = valid && !busy,
                 busy = busy,
-                onCancel = dismiss,
+                onCancel = requestClose,
                 onSave = {
-                    val value = requireNotNull(minor)
                     val trimmedNote = note.trim()
                     val dateMillis = if (editingEntry != null && selectedDate == epochMillisToLocalDate(editingEntry.createdAt)) {
                         editingEntry.createdAt
@@ -178,19 +253,29 @@ fun TransactionEditorSheet(
                             editingEntry,
                             requireNotNull(fromAccount),
                             kind == TxKind.EXPENSE,
-                            value,
+                            requireNotNull(minor),
                             trimmedNote,
                             categoryId,
                             dateMillis,
+                            emptyList(),
                         )
                         kind == TxKind.TRANSFER -> {
+                            val value = requireNotNull(minor)
                             val source = requireNotNull(fromAccount)
                             val destination = requireNotNull(toAccount)
                             val toMinor = if (source.currency == destination.currency) value else requireNotNull(convertedToMinor)
                             onSaveTransfer(source, destination, value, toMinor, trimmedNote, dateMillis)
                         }
-                        isScheduled -> onSaveSchedule(requireNotNull(fromAccount), kind == TxKind.EXPENSE, value, trimmedNote, frequency.code, categoryId)
-                        else -> onSaveEntry(null, requireNotNull(fromAccount), kind == TxKind.EXPENSE, value, trimmedNote, categoryId, dateMillis)
+                        isScheduled -> onSaveSchedule(requireNotNull(fromAccount), kind == TxKind.EXPENSE, requireNotNull(minor), trimmedNote, frequency.code, categoryId)
+                        isSplit -> onSaveSplitTransaction(parsedSplitLegs, trimmedNote, dateMillis, pendingReceipts)
+                        hasReturnedChange && kind == TxKind.EXPENSE && returnAccount != null && returnMinor != null && returnMinor > 0L -> {
+                            val legs = listOf(
+                                SplitLegInput(requireNotNull(fromAccount), requireNotNull(minor), true, categoryId),
+                                SplitLegInput(returnAccount, returnMinor, false, categoryId),
+                            )
+                            onSaveSplitTransaction(legs, trimmedNote.ifBlank { "Purchase with change" }, dateMillis, pendingReceipts)
+                        }
+                        else -> onSaveEntry(null, requireNotNull(fromAccount), kind == TxKind.EXPENSE, requireNotNull(minor), trimmedNote, categoryId, dateMillis, pendingReceipts)
                     }
                 },
             )
@@ -202,9 +287,13 @@ fun TransactionEditorSheet(
                     kind = next
                     if (next == TxKind.TRANSFER) {
                         isScheduled = false
+                        isSplit = false
+                        hasReturnedChange = false
                         if (fromAccount == null || fromAccount.isArchived) {
                             activeAccounts.firstOrNull()?.let { fromId = it.id }
                         }
+                    } else if (next != TxKind.EXPENSE) {
+                        hasReturnedChange = false
                     }
                 },
             )
@@ -212,26 +301,73 @@ fun TransactionEditorSheet(
                 TimingSelectorSection(
                     isScheduled = isScheduled,
                     frequency = frequency,
-                    onTimingChange = { isScheduled = it },
+                    onTimingChange = {
+                        isScheduled = it
+                        if (it) {
+                            isSplit = false
+                            hasReturnedChange = false
+                        }
+                    },
                     onFrequencyChange = { frequency = it },
                 )
             }
-            AmountInputCard(
-                amount = amount,
-                currency = currency,
-                separator = separator,
-                amountError = amountError,
-                onAmountChange = { amount = it },
-            )
-            AccountsSectionCard(
-                isTransfer = kind == TxKind.TRANSFER,
-                accounts = selectableAccounts,
-                selectedFromId = fromAccount?.id,
-                peers = transferPeers,
-                selectedToId = toAccount?.id,
-                onSelectFrom = { fromId = it },
-                onSelectTo = { toId = it },
-            )
+            if (!isEditing && !isScheduled && kind != TxKind.TRANSFER) {
+                SplitAndChangeToggleCard(
+                    isExpense = kind == TxKind.EXPENSE,
+                    isSplit = isSplit,
+                    hasReturnedChange = hasReturnedChange,
+                    onSplitChange = {
+                        isSplit = it
+                        if (it) hasReturnedChange = false
+                    },
+                    onReturnedChangeToggle = {
+                        hasReturnedChange = it
+                        if (it) isSplit = false
+                    },
+                )
+            }
+            if (isSplit && !isEditing && !isScheduled && kind != TxKind.TRANSFER) {
+                SplitLegsEditorCard(
+                    legs = splitLegs,
+                    accounts = activeAccounts,
+                    categories = categories,
+                    separator = separator,
+                    onUpdateLeg = { updated -> splitLegs = splitLegs.map { if (it.id == updated.id) updated else it } },
+                    onRemoveLeg = { id -> if (splitLegs.size > 2) splitLegs = splitLegs.filterNot { it.id == id } },
+                    onAddLeg = {
+                        val nextAcc = activeAccounts.firstOrNull()?.id.orEmpty()
+                        splitLegs = splitLegs + SplitLegDraft(UUID.randomUUID().toString(), nextAcc, "", null)
+                    },
+                )
+            } else {
+                AmountInputCard(
+                    amount = amount,
+                    currency = currency,
+                    separator = separator,
+                    amountError = amountError,
+                    onAmountChange = { amount = it },
+                )
+                AccountsSectionCard(
+                    isTransfer = kind == TxKind.TRANSFER,
+                    accounts = selectableAccounts,
+                    selectedFromId = fromAccount?.id,
+                    peers = transferPeers,
+                    selectedToId = toAccount?.id,
+                    onSelectFrom = { fromId = it },
+                    onSelectTo = { toId = it },
+                )
+            }
+            if (hasReturnedChange && !isSplit && !isEditing && !isScheduled && kind == TxKind.EXPENSE) {
+                ReturnedChangeCard(
+                    accounts = activeAccounts,
+                    selectedAccountId = returnAccount?.id,
+                    amountText = returnAmountText,
+                    currency = returnAccount?.currency ?: "USD",
+                    separator = separator,
+                    onSelectAccount = { returnAccountId = it },
+                    onAmountChange = { returnAmountText = it },
+                )
+            }
             if (crossCurrencyPair != null) {
                 val savedRate = remember(crossCurrencyPair, exchangeRates) {
                     prefillExchangeRate(crossCurrencyPair.first, crossCurrencyPair.second, exchangeRates)
@@ -258,6 +394,37 @@ fun TransactionEditorSheet(
                 onSelectCategory = { categoryId = it },
                 onNoteChange = { note = it },
             )
+            if (!isEditing && !isScheduled && kind != TxKind.TRANSFER) {
+                LedgerCard {
+                    ReceiptAttachments(
+                        entryId = newEntryId,
+                        receipts = pendingReceipts,
+                        onAdd = { pendingReceipts = pendingReceipts + it },
+                        onRemove = { r -> pendingReceipts = pendingReceipts.filterNot { it.id == r.id } },
+                        subtitle = "Receipts · Saved with transaction",
+                    )
+                }
+            }
+            if (kind != TxKind.TRANSFER && !isSplit && minor != null && minor > 0L && fromAccount != null) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        enabled = !busy,
+                        onClick = { showSaveTemplateDialog = true },
+                    ) {
+                        Text(if (templateSavedNotice) "Saved as template" else "Save as template")
+                    }
+                    if (editingEntry != null && !editingEntry.isTransfer && editingEntry.loanId == null && editingEntry.savingsGoalId == null && editingEntry.assetTradeId == null) {
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            enabled = !busy,
+                            onClick = { onDuplicateEntry(editingEntry) },
+                        ) {
+                            Text("Duplicate")
+                        }
+                    }
+                }
+            }
             if (error != null) {
                 Text(error, color = colors.expense, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp))
             }
@@ -273,6 +440,56 @@ fun TransactionEditorSheet(
             }
         }
     }
+    if (confirmDiscard) {
+        LedgerConfirmDialog(
+            title = "Discard changes?",
+            body = "Your unsaved changes will be lost.",
+            confirmLabel = "Discard",
+            destructive = true,
+            onConfirm = {
+                confirmDiscard = false
+                dismiss()
+            },
+            onDismiss = { confirmDiscard = false },
+        )
+    }
+    if (showSaveTemplateDialog && fromAccount != null && minor != null && minor > 0L) {
+        var templateName by remember { mutableStateOf(note.trim().ifBlank { fromAccount.name }) }
+        AlertDialog(
+            onDismissRequest = { showSaveTemplateDialog = false },
+            title = { Text("Save as template") },
+            text = {
+                OutlinedTextField(
+                    value = templateName,
+                    onValueChange = { templateName = it },
+                    label = { Text("Template name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = templateName.trim().isNotEmpty(),
+                    onClick = {
+                        onSaveAsTemplate(
+                            LedgerTemplateEntity(
+                                id = UUID.randomUUID().toString(),
+                                name = templateName.trim(),
+                                accountId = fromAccount.id,
+                                amountMinor = minor,
+                                isExpense = kind == TxKind.EXPENSE,
+                                note = note.trim(),
+                                categoryId = categoryId,
+                            ),
+                        )
+                        templateSavedNotice = true
+                        showSaveTemplateDialog = false
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showSaveTemplateDialog = false }) { Text("Cancel") } },
+        )
+    }
     if (confirmDelete && editingEntry != null) {
         LedgerConfirmDialog(
             title = "Delete transaction?",
@@ -284,6 +501,133 @@ fun TransactionEditorSheet(
                 onDeleteEntry(editingEntry)
             },
             onDismiss = { confirmDelete = false },
+        )
+    }
+}
+
+@Composable
+private fun SplitAndChangeToggleCard(
+    isExpense: Boolean,
+    isSplit: Boolean,
+    hasReturnedChange: Boolean,
+    onSplitChange: (Boolean) -> Unit,
+    onReturnedChangeToggle: (Boolean) -> Unit,
+) {
+    val colors = LocalLedgerColors.current
+    LedgerCard {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Split payment", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("Pay or receive across multiple accounts", color = colors.textSecondary, fontSize = 12.sp)
+            }
+            Switch(checked = isSplit, onCheckedChange = onSplitChange)
+        }
+        if (isExpense) {
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(vertical = 8.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Returned money / change", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text("Record change returned to an account", color = colors.textSecondary, fontSize = 12.sp)
+                }
+                Switch(checked = hasReturnedChange, onCheckedChange = onReturnedChangeToggle)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SplitLegsEditorCard(
+    legs: List<SplitLegDraft>,
+    accounts: List<LedgerAccount>,
+    categories: List<LedgerCategoryEntity>,
+    separator: Char,
+    onUpdateLeg: (SplitLegDraft) -> Unit,
+    onRemoveLeg: (String) -> Unit,
+    onAddLeg: () -> Unit,
+) {
+    val colors = LocalLedgerColors.current
+    LedgerCard {
+        Text("Split legs", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        legs.forEachIndexed { index, leg ->
+            if (index > 0) HorizontalDivider(color = colors.divider, modifier = Modifier.padding(vertical = 10.dp))
+            val acc = accounts.firstOrNull { it.id == leg.accountId }
+            val cur = acc?.currency ?: "USD"
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Leg ${index + 1}", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                if (legs.size > 2) {
+                    TextButton(onClick = { onRemoveLeg(leg.id) }) { Text("Remove", color = colors.expense, fontSize = 12.sp) }
+                }
+            }
+            AccountDropdownField(
+                label = "Account",
+                accounts = accounts,
+                selectedId = leg.accountId,
+                onSelect = { onUpdateLeg(leg.copy(accountId = it)) },
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = leg.amountText,
+                onValueChange = { onUpdateLeg(leg.copy(amountText = it)) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Amount ($cur)") },
+                placeholder = { Text(if (cur == "LBP") "0" else "0${separator}00") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            )
+            Spacer(Modifier.height(8.dp))
+            CategoryBreadcrumbPickerField(
+                label = "Leg category (optional)",
+                categories = categories,
+                selectedCategoryId = leg.categoryId,
+                allowNone = true,
+                onSelect = { onUpdateLeg(leg.copy(categoryId = it)) },
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(onClick = onAddLeg, modifier = Modifier.fillMaxWidth()) {
+            Text("+ Add leg")
+        }
+    }
+}
+
+@Composable
+private fun ReturnedChangeCard(
+    accounts: List<LedgerAccount>,
+    selectedAccountId: String?,
+    amountText: String,
+    currency: String,
+    separator: Char,
+    onSelectAccount: (String) -> Unit,
+    onAmountChange: (String) -> Unit,
+) {
+    val colors = LocalLedgerColors.current
+    LedgerCard {
+        Text("Returned money / change", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        AccountDropdownField(
+            label = "Returned to account",
+            accounts = accounts,
+            selectedId = selectedAccountId,
+            onSelect = onSelectAccount,
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = amountText,
+            onValueChange = onAmountChange,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Change amount ($currency)") },
+            placeholder = { Text(if (currency == "LBP") "0" else "0${separator}00") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         )
     }
 }

@@ -95,6 +95,7 @@ data class AssetActions(
     val onAddMetalPurchase: (MetalPurchaseRequest) -> Unit,
     val onRecordMetalSale: (MetalSaleRequest) -> Unit,
     val onUpdateMetalPrice: (accountId: String, metal: String, pricePerGram: String?, asOfMillis: Long) -> Unit,
+    val onRefreshMetalPrices: (accountId: String, metals: List<String>) -> Unit = { _, _ -> },
     val onUpdateInvestmentUnrealized: (accountId: String, newUnrealizedMinor: Long, dateMillis: Long) -> Unit,
     val onRealizeInvestmentGainLoss: (accountId: String, amountMinor: Long, dateMillis: Long) -> Unit,
     val onRecordOtherAssetSale: (OtherAssetSaleRequest) -> Unit,
@@ -133,7 +134,11 @@ fun PhysicalAssetTrackingSection(
     var showAddPurchase by remember { mutableStateOf(false) }
     var pricingMetal by remember { mutableStateOf<String?>(null) }
     var detailPurchaseId by remember { mutableStateOf<String?>(null) }
+    var showRefreshConsent by remember { mutableStateOf(false) }
     val detailPurchase = detailPurchaseId?.let { id -> purchases.firstOrNull { it.id == id } }
+    val hasConsent = remember(snapshot.metalPrices, account.id) {
+        snapshot.metalPrices.any { it.accountId == account.id && it.autoConsent }
+    }
 
     LedgerCard {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -172,13 +177,24 @@ fun PhysicalAssetTrackingSection(
 
     // Metal spot prices card
     LedgerCard {
-        Text("Metal prices", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Metal prices", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (!account.isArchived && displayedMetals.any { it == "gold" || it == "silver" }) {
+                TextButton(onClick = {
+                    if (hasConsent) actions.onRefreshMetalPrices(account.id, displayedMetals)
+                    else showRefreshConsent = true
+                }) {
+                    Text("Refresh market", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
         Spacer(Modifier.height(6.dp))
         displayedMetals.forEachIndexed { idx, metal ->
             if (idx > 0) HorizontalDivider(color = colors.divider)
             val setting = snapshot.metalPrices.firstOrNull { it.accountId == account.id && it.metal.equals(metal, true) }
             val ppg = setting?.manualPricePerGram?.toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
             val metalName = metal.replaceFirstChar { it.uppercase() }
+            val modeLabel = if (setting?.mode == "automatic") "Automatic" else "Manual"
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -192,7 +208,7 @@ fun PhysicalAssetTrackingSection(
                     Text(
                         text = if (ppg != null) {
                             val asOf = setting.asOf?.let { " · ${formatEpochDate(it)}" }.orEmpty()
-                            "Manual$asOf"
+                            "$modeLabel$asOf"
                         } else {
                             "Tap to set pure-metal price per gram or oz"
                         },
@@ -208,6 +224,12 @@ fun PhysicalAssetTrackingSection(
                 )
             }
         }
+    }
+    val metalChartPoints = remember(purchases, snapshot.metalSales, snapshot.metalPrices, account.id) {
+        buildMetalGainHistoryPoints(purchases, snapshot.metalSales, snapshot.metalPrices)
+    }
+    if (metalChartPoints.size >= 2) {
+        GainLossHistoryChart("Gain / loss history", metalChartPoints, account.currency, balancesHidden)
     }
 
     if (purchases.isNotEmpty()) {
@@ -281,6 +303,18 @@ fun PhysicalAssetTrackingSection(
             },
         )
     }
+    if (showRefreshConsent) {
+        LedgerConfirmDialog(
+            title = "Fetch live metal prices?",
+            body = "Pocket Ledger will request current gold and silver spot prices from api.gold-api.com and convert them using your saved exchange rates. No personal or ledger data is sent.",
+            confirmLabel = "Fetch prices",
+            onConfirm = {
+                showRefreshConsent = false
+                actions.onRefreshMetalPrices(account.id, displayedMetals)
+            },
+            onDismiss = { showRefreshConsent = false },
+        )
+    }
     pricingMetal?.let { metal ->
         val existing = snapshot.metalPrices.firstOrNull { it.accountId == account.id && it.metal.equals(metal, true) }
         MetalPricingEditorSheet(
@@ -291,6 +325,11 @@ fun PhysicalAssetTrackingSection(
             onSave = { ppg, asOf ->
                 actions.onUpdateMetalPrice(account.id, metal, ppg, asOf)
                 pricingMetal = null
+            },
+            onUseAutomatic = {
+                pricingMetal = null
+                if (hasConsent) actions.onRefreshMetalPrices(account.id, listOf(metal))
+                else showRefreshConsent = true
             },
         )
     }
@@ -355,6 +394,10 @@ private fun OtherPhysicalAssetSection(
                 ) { Text("Sell all or part", color = colors.accent, fontSize = 12.sp) }
             }
         }
+    }
+    val otherChartPoints = remember(entries) { buildInvestmentGainHistoryPoints(entries) }
+    if (otherChartPoints.size >= 2) {
+        GainLossHistoryChart("Gain / loss history", otherChartPoints, account.currency, balancesHidden)
     }
     PerformanceHistoryCard(entries, account.currency, balancesHidden)
 
@@ -436,6 +479,10 @@ fun InvestmentTrackingSection(
                 ) { Text("Realize gain/loss", color = colors.accent, fontSize = 12.sp) }
             }
         }
+    }
+    val invChartPoints = remember(entries) { buildInvestmentGainHistoryPoints(entries) }
+    if (invChartPoints.size >= 2) {
+        GainLossHistoryChart("Unrealized P&L history", invChartPoints, account.currency, balancesHidden)
     }
     PerformanceHistoryCard(entries, account.currency, balancesHidden)
 
@@ -696,6 +743,7 @@ private fun MetalPricingEditorSheet(
     existingPricePerGram: String?,
     onDismiss: () -> Unit,
     onSave: (pricePerGram: String?, asOfMillis: Long) -> Unit,
+    onUseAutomatic: () -> Unit = {},
 ) {
     val colors = LocalLedgerColors.current
     val sep = DecimalFormatSymbols.getInstance().decimalSeparator
@@ -760,9 +808,53 @@ private fun MetalPricingEditorSheet(
                 )
                 Spacer(Modifier.height(10.dp))
                 LedgerDatePickerRow("As of", asOf, { asOf = it }, maxDate = LocalDate.now())
+                if (metal.equals("gold", true) || metal.equals("silver", true)) {
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(onClick = onUseAutomatic, modifier = Modifier.fillMaxWidth()) {
+                        Text("Use automatic market price (gold-api.com)")
+                    }
+                }
             }
         }
     }
+}
+
+private fun buildInvestmentGainHistoryPoints(entries: List<LedgerInvestmentEntryEntity>): List<GainHistoryPoint> {
+    if (entries.isEmpty()) return emptyList()
+    var running = 0L
+    return entries.sortedBy { it.date }.map { entry ->
+        running = when (entry.kind) {
+            "valuation" -> entry.amountMinor
+            "realization" -> running - entry.amountMinor
+            "sale" -> running - (entry.unrealizedReductionMinor ?: 0L)
+            else -> running
+        }
+        GainHistoryPoint(formatEpochDate(entry.date), running)
+    }
+}
+
+private fun buildMetalGainHistoryPoints(
+    purchases: List<LedgerMetalPurchaseEntity>,
+    sales: List<LedgerMetalSaleEntity>,
+    prices: List<LedgerMetalPriceEntity>,
+): List<GainHistoryPoint> {
+    if (purchases.isEmpty()) return emptyList()
+    val points = mutableListOf<GainHistoryPoint>()
+    val firstDate = purchases.minOf { it.date }
+    points.add(GainHistoryPoint(formatEpochDate(firstDate), 0L))
+    var realizedCumulative = 0L
+    sales.filter { s -> purchases.any { it.id == s.purchaseId } }
+        .sortedBy { it.date }
+        .forEach { sale ->
+            realizedCumulative += (sale.proceedsMinor - sale.costMinor)
+            points.add(GainHistoryPoint(formatEpochDate(sale.date), realizedCumulative))
+        }
+    val currentUnrealized = purchases.sumOf { lot ->
+        val est = lotEstimatedValueMinor(lot, sales, prices) ?: return@sumOf 0L
+        est - lot.remainingCostMinor(sales)
+    }
+    points.add(GainHistoryPoint("Now", realizedCumulative + currentUnrealized))
+    return points
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -98,6 +98,7 @@ private enum class MoreDestination(val title: String) {
     CATEGORIES("Categories"),
     EXCHANGE_RATES("Exchange rates"),
     IMPORT_BACKUP("Import & Backup"),
+    SETTINGS("Settings"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -113,9 +114,11 @@ fun LedgerScreen(
     onTogglePrivacy: () -> Unit,
     onSetAppearance: (AppearanceMode) -> Unit,
     onSetAppLockPin: (String?, Boolean) -> Unit,
+    onVerifyCurrentPin: (String) -> Boolean = { true },
     onUpdateHomeWidgets: (List<HomeWidget>) -> Unit,
     loanActions: LoanActions,
     onImportBackupJson: suspend (String) -> String,
+    onMergeBackupJson: suspend (String) -> String = onImportBackupJson,
     onEraseLedger: () -> Unit,
     onUndoDelete: () -> Unit,
     onDismissUndo: () -> Unit,
@@ -133,7 +136,7 @@ fun LedgerScreen(
     onDeleteBudget: (BudgetUiItem) -> Unit,
     onSaveExchangeRate: (String, String, String) -> Unit,
     onDeleteExchangeRate: (ExchangeRateUiItem) -> Unit,
-    onAddSavingsGoal: (String, String, Long) -> Unit,
+    onAddSavingsGoal: (String?, String, String, Long, Long?) -> Unit,
     onContributeSavingsGoal: (SavingsGoalUiItem, Long, String?) -> Unit,
     onDeleteSavingsGoal: (SavingsGoalUiItem) -> Unit,
     onAddSchedule: (LedgerScheduleEntity) -> Unit,
@@ -144,6 +147,8 @@ fun LedgerScreen(
     onAddTemplate: (LedgerTemplateEntity) -> Unit,
     onUseTemplate: (TemplateUiItem) -> Unit,
     onDeleteTemplate: (TemplateUiItem) -> Unit,
+    onBulkDeleteEntries: (Set<String>) -> Unit = {},
+    onBulkSetCategory: (Set<String>, String?) -> Unit = { _, _ -> },
 ) {
     val accounts = snapshot.accounts
     val entries = snapshot.entries
@@ -287,7 +292,12 @@ fun LedgerScreen(
                     balances = balances,
                     accountsById = accountsById,
                     balancesHidden = balancesHidden,
+                    appearanceMode = appearanceMode,
+                    appLockEnabled = appLockEnabled,
+                    onSetAppearance = onSetAppearance,
+                    onOpenAppLock = { showAppLockDialog = true },
                     onImportBackupJson = onImportBackupJson,
+                    onMergeBackupJson = onMergeBackupJson,
                     onEraseLedger = onEraseLedger,
                     onAddCategory = onAddCategory,
                     onSaveCategory = onSaveCategory,
@@ -337,6 +347,8 @@ fun LedgerScreen(
                         accountsById = accountsById,
                         balancesHidden = balancesHidden,
                         onOpenEditor = onOpenEditor,
+                        onBulkDeleteEntries = onBulkDeleteEntries,
+                        onBulkSetCategory = onBulkSetCategory,
                     )
                     LedgerTab.ACCOUNTS -> AccountsTab(
                         snapshot = snapshot,
@@ -376,6 +388,7 @@ fun LedgerScreen(
         AppLockSettingsDialog(
             isEnabled = appLockEnabled,
             dismiss = { showAppLockDialog = false },
+            verifyCurrentPin = onVerifyCurrentPin,
             onSetPin = { pin, biometric ->
                 onSetAppLockPin(pin, biometric)
                 showAppLockDialog = false
@@ -791,7 +804,7 @@ private fun StorageStatusHomeCard() {
     LedgerCard {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Storage status", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text("Offline Room v5 healthy", color = colors.positive, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text("Offline Room v8 healthy", color = colors.positive, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -1107,10 +1120,16 @@ private fun TransactionsTab(
     accountsById: Map<String, LedgerAccount>,
     balancesHidden: Boolean,
     onOpenEditor: (Editor) -> Unit,
+    onBulkDeleteEntries: (Set<String>) -> Unit,
+    onBulkSetCategory: (Set<String>, String?) -> Unit,
 ) {
     val colors = LocalLedgerColors.current
     var filterState by remember { mutableStateOf(TxFilterState()) }
     var showFilterSheet by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBulkCategoryDialog by remember { mutableStateOf(false) }
+    var confirmBulkDelete by remember { mutableStateOf(false) }
     val categoryNamesById = remember(categories) { categories.associate { it.id to it.name } }
     val receiptEntryIds = remember(receipts) { receipts.map { it.entryId }.toSet() }
     val filtered = remember(entries, filterState, accountsById, categoryNamesById, receiptEntryIds) {
@@ -1145,23 +1164,52 @@ private fun TransactionsTab(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OutlinedButton(
-            onClick = { showFilterSheet = true },
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, if (activeFilterCount > 0) colors.accent else colors.divider),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-        ) {
-            Text(
-                if (activeFilterCount > 0) "Filters ($activeFilterCount) · ${filterState.period.label}"
-                else "Filters · ${filterState.period.label}",
-                color = colors.accent,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-            )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(
+                onClick = { showFilterSheet = true },
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, if (activeFilterCount > 0) colors.accent else colors.divider),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    if (activeFilterCount > 0) "Filters ($activeFilterCount) · ${filterState.period.label}"
+                    else "Filters · ${filterState.period.label}",
+                    color = colors.accent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            if (filtered.isNotEmpty()) {
+                TextButton(onClick = {
+                    selectionMode = !selectionMode
+                    if (!selectionMode) selectedIds = emptySet()
+                }) {
+                    Text(if (selectionMode) "Done" else "Select", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
         if (activeFilterCount > 0 || filterState.query.isNotBlank()) {
             TextButton(onClick = { filterState = TxFilterState() }) {
                 Text("Clear", color = colors.textSecondary, fontSize = 13.sp)
+            }
+        }
+    }
+    if (selectionMode) {
+        LedgerCard {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("${selectedIds.size} selected", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(enabled = selectedIds.isNotEmpty(), onClick = { showBulkCategoryDialog = true }) {
+                        Text("Set category", color = colors.accent, fontSize = 13.sp)
+                    }
+                    TextButton(enabled = selectedIds.isNotEmpty(), onClick = { confirmBulkDelete = true }) {
+                        Text("Delete", color = colors.expense, fontSize = 13.sp)
+                    }
+                }
             }
         }
     }
@@ -1228,12 +1276,74 @@ private fun TransactionsTab(
                 dayEntries.forEachIndexed { index, entry ->
                     if (index > 0) HorizontalDivider(color = colors.divider)
                     val path = entry.categoryId?.let { LedgerCategories.path(it, categoryNodes) }
-                    EntryRow(entry, accountsById[entry.accountId], balancesHidden, categoryPath = path) {
-                        onOpenEditor(Editor(EditorMode.EDIT_ENTRY, accountsById[entry.accountId], entry))
+                    if (selectionMode) {
+                        val isChecked = entry.id in selectedIds
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                selectedIds = if (isChecked) selectedIds - entry.id else selectedIds + entry.id
+                            },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            androidx.compose.material3.Checkbox(
+                                checked = isChecked,
+                                onCheckedChange = { checked ->
+                                    selectedIds = if (checked) selectedIds + entry.id else selectedIds - entry.id
+                                },
+                            )
+                            Box(Modifier.weight(1f)) {
+                                EntryRow(entry, accountsById[entry.accountId], balancesHidden, categoryPath = path) {
+                                    selectedIds = if (isChecked) selectedIds - entry.id else selectedIds + entry.id
+                                }
+                            }
+                        }
+                    } else {
+                        EntryRow(entry, accountsById[entry.accountId], balancesHidden, categoryPath = path) {
+                            onOpenEditor(Editor(EditorMode.EDIT_ENTRY, accountsById[entry.accountId], entry))
+                        }
                     }
                 }
             }
         }
+    }
+    if (showBulkCategoryDialog) {
+        var pickedCategoryId by remember { mutableStateOf<String?>(null) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showBulkCategoryDialog = false },
+            title = { Text("Set category for ${selectedIds.size} entries") },
+            text = {
+                CategoryBreadcrumbPickerField(
+                    label = "Category",
+                    categories = categories,
+                    selectedCategoryId = pickedCategoryId,
+                    allowNone = true,
+                    onSelect = { pickedCategoryId = it },
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onBulkSetCategory(selectedIds, pickedCategoryId)
+                    showBulkCategoryDialog = false
+                    selectionMode = false
+                    selectedIds = emptySet()
+                }) { Text("Apply") }
+            },
+            dismissButton = { TextButton(onClick = { showBulkCategoryDialog = false }) { Text("Cancel") } },
+        )
+    }
+    if (confirmBulkDelete) {
+        LedgerConfirmDialog(
+            title = "Delete ${selectedIds.size} transactions?",
+            body = "Linked loan, savings, and asset trade entries will be skipped.",
+            confirmLabel = "Delete",
+            destructive = true,
+            onConfirm = {
+                onBulkDeleteEntries(selectedIds)
+                confirmBulkDelete = false
+                selectionMode = false
+                selectedIds = emptySet()
+            },
+            onDismiss = { confirmBulkDelete = false },
+        )
     }
     if (showFilterSheet) {
         TransactionFilterSheet(
@@ -1428,7 +1538,12 @@ private fun MoreSubscreen(
     balances: Map<String, Long>,
     accountsById: Map<String, LedgerAccount>,
     balancesHidden: Boolean,
+    appearanceMode: AppearanceMode,
+    appLockEnabled: Boolean,
+    onSetAppearance: (AppearanceMode) -> Unit,
+    onOpenAppLock: () -> Unit,
     onImportBackupJson: suspend (String) -> String,
+    onMergeBackupJson: suspend (String) -> String = onImportBackupJson,
     onEraseLedger: () -> Unit,
     onAddCategory: (String, String?, Boolean) -> Unit,
     onSaveCategory: (String?, String, String?, Boolean, String) -> Unit,
@@ -1440,7 +1555,7 @@ private fun MoreSubscreen(
     loanActions: LoanActions,
     onSaveExchangeRate: (String, String, String) -> Unit,
     onDeleteExchangeRate: (ExchangeRateUiItem) -> Unit,
-    onAddSavingsGoal: (String, String, Long) -> Unit,
+    onAddSavingsGoal: (String?, String, String, Long, Long?) -> Unit,
     onContributeSavingsGoal: (SavingsGoalUiItem, Long, String?) -> Unit,
     onDeleteSavingsGoal: (SavingsGoalUiItem) -> Unit,
     onAddSchedule: (LedgerScheduleEntity) -> Unit,
@@ -1451,6 +1566,8 @@ private fun MoreSubscreen(
     onAddTemplate: (LedgerTemplateEntity) -> Unit,
     onUseTemplate: (TemplateUiItem) -> Unit,
     onDeleteTemplate: (TemplateUiItem) -> Unit,
+    onBulkDeleteEntries: (Set<String>) -> Unit = {},
+    onBulkSetCategory: (Set<String>, String?) -> Unit = { _, _ -> },
 ) {
     val categoryNodes = remember(snapshot.categories) {
         snapshot.categories.associate {
@@ -1465,7 +1582,7 @@ private fun MoreSubscreen(
     when (destination) {
         MoreDestination.SAVINGS_GOALS -> {
             val goalItems = remember(snapshot.savingsGoals) {
-                snapshot.savingsGoals.map { SavingsGoalUiItem(it.id, it.name, it.currency, it.targetMinor, it.savedMinor) }
+                snapshot.savingsGoals.map { SavingsGoalUiItem(it.id, it.name, it.currency, it.targetMinor, it.savedMinor, it.targetDate) }
             }
             SavingsGoalsScreen(goalItems, snapshot, balancesHidden, onAddSavingsGoal, onContributeSavingsGoal, onDeleteSavingsGoal)
         }
@@ -1483,16 +1600,35 @@ private fun MoreSubscreen(
             )
         }
         MoreDestination.TEMPLATES -> {
-            val templateItems = remember(snapshot.templates, accountsById) {
+            val templateItems = remember(snapshot.templates, accountsById, categoryNodes) {
                 snapshot.templates.map { t ->
                     val acc = accountsById[t.accountId]
-                    TemplateUiItem(t.id, t.name, t.accountId, acc?.name ?: "Account", acc?.currency ?: "USD", t.amountMinor, t.isExpense, t.note)
+                    TemplateUiItem(
+                        id = t.id,
+                        name = t.name,
+                        accountId = t.accountId,
+                        accountName = acc?.name ?: "Account",
+                        currency = acc?.currency ?: "USD",
+                        amountMinor = t.amountMinor,
+                        isExpense = t.isExpense,
+                        note = t.note,
+                        categoryId = t.categoryId,
+                        categoryPath = t.categoryId?.let { LedgerCategories.path(it, categoryNodes) },
+                    )
                 }
             }
-            TemplatesScreen(templateItems, snapshot.accounts.filter { !it.isArchived }, balancesHidden, onAddTemplate, onUseTemplate, onDeleteTemplate)
+            TemplatesScreen(
+                items = templateItems,
+                accounts = snapshot.accounts.filter { !it.isArchived },
+                categories = snapshot.categories,
+                balancesHidden = balancesHidden,
+                onAdd = onAddTemplate,
+                onUse = onUseTemplate,
+                onDelete = onDeleteTemplate,
+            )
         }
         MoreDestination.IMPORT_BACKUP -> {
-            ImportBackupScreen(snapshot, onImportBackupJson, onEraseLedger)
+            ImportBackupScreen(snapshot, onImportBackupJson, onMergeBackupJson, onEraseLedger)
         }
         MoreDestination.CATEGORIES -> CategoriesMainScreen(
             categories = snapshot.categories,
@@ -1504,8 +1640,25 @@ private fun MoreSubscreen(
         MoreDestination.BUDGETS -> {
             var selected by rememberSaveable { mutableStateOf(YearMonth.now().toString()) }
             val month = YearMonth.parse(selected)
+            val earliestMonth = remember(snapshot.budgets, snapshot.budgetHistory) {
+                val keys = buildList {
+                    snapshot.budgets.filter { it.startMonth > 0 }.forEach { add(it.startMonth) }
+                    snapshot.budgetHistory.forEach { add(it.month) }
+                }
+                val minKey = keys.minOrNull()
+                if (minKey != null && minKey > 190000) YearMonth.of(minKey / 100, (minKey % 100).coerceIn(1, 12)) else YearMonth.now()
+            }
             val items = remember(snapshot, month) { snapshot.monthlyBudgets(month.monthKey(), accountsById, categoryNodes) }
-            BudgetsScreen(items, categoryItems, balancesHidden, month, { selected = it.toString() }, onAddBudget, onDeleteBudget)
+            BudgetsScreen(
+                items = items,
+                categories = categoryItems,
+                balancesHidden = balancesHidden,
+                month = month,
+                earliestMonth = earliestMonth,
+                onMonth = { selected = it.toString() },
+                onAdd = onAddBudget,
+                onDelete = onDeleteBudget,
+            )
         }
         MoreDestination.LOANS -> {
             LoansMainScreen(
@@ -1533,7 +1686,15 @@ private fun MoreSubscreen(
             ExchangeRatesMainScreen(rateItems, onSaveExchangeRate, onDeleteExchangeRate)
         }
         MoreDestination.METRICS -> {
-            MetricsScreen(snapshot.accounts, snapshot.entries, balances, categoryNodes, balancesHidden)
+            MetricsScreen(snapshot.accounts, snapshot.entries, balances, categoryNodes, balancesHidden, snapshot.exchangeRates)
+        }
+        MoreDestination.SETTINGS -> {
+            SettingsScreen(
+                appearanceMode = appearanceMode,
+                appLockEnabled = appLockEnabled,
+                onSetAppearance = onSetAppearance,
+                onOpenAppLock = onOpenAppLock,
+            )
         }
     }
 }
@@ -1546,16 +1707,6 @@ private fun MoreTab(
     onOpenAppLock: () -> Unit,
     onOpenDestination: (MoreDestination) -> Unit,
 ) {
-    val colors = LocalLedgerColors.current
-    LedgerCard {
-        Text("Appearance", color = colors.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (mode in AppearanceMode.entries) {
-                FilterChip(appearanceMode == mode, { onSetAppearance(mode) }, { Text(mode.label) })
-            }
-        }
-    }
     MoreInteractiveSection(
         "Planning",
         listOf(
@@ -1577,22 +1728,13 @@ private fun MoreTab(
         ),
         onOpenDestination,
     )
-    LedgerCard {
-        Row(
-            Modifier.fillMaxWidth().clickable { onOpenAppLock() }.padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("App lock (PIN)", color = colors.textPrimary, fontWeight = FontWeight.Medium)
-            Text(if (appLockEnabled) "Enabled" else "Off", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        }
-        Spacer(Modifier.height(6.dp))
-        HorizontalDivider(color = colors.divider)
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Storage", color = colors.textPrimary, fontWeight = FontWeight.Medium)
-            Text("Local Room v5 (offline)", color = colors.textSecondary, fontSize = 13.sp)
-        }
-    }
+    MoreInteractiveSection(
+        "Preferences",
+        listOf(
+            "Settings (${appearanceMode.label} · Lock ${if (appLockEnabled) "On" else "Off"})" to MoreDestination.SETTINGS,
+        ),
+        onOpenDestination,
+    )
 }
 
 @Composable

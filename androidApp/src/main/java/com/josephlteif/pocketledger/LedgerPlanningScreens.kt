@@ -75,6 +75,7 @@ data class BudgetUiItem(
     val categoryId: String,
     val monthlyLimit: Long?,
     val rollover: Boolean,
+    val isFrozenHistory: Boolean = false,
 )
 
 data class LoanUiItem(
@@ -252,6 +253,7 @@ fun BudgetsScreen(
     categories: List<CategoryUiItem>,
     balancesHidden: Boolean,
     month: YearMonth,
+    earliestMonth: YearMonth = YearMonth.now(),
     onMonth: (YearMonth) -> Unit,
     onAdd: (String, String, Long, Int, Boolean) -> Unit,
     onDelete: (BudgetUiItem) -> Unit,
@@ -268,7 +270,7 @@ fun BudgetsScreen(
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { onMonth(month.minusMonths(1)) }, enabled = month.year > 1) { Text("Previous") }
+            TextButton(onClick = { onMonth(month.minusMonths(1)) }, enabled = month > earliestMonth) { Text("Previous") }
             Text(month.format(DateTimeFormatter.ofPattern("MMMM yyyy")), color = LocalLedgerColors.current.textPrimary, fontWeight = FontWeight.SemiBold)
             TextButton(onClick = { onMonth(month.plusMonths(1)) }, enabled = month < YearMonth.now()) { Text("Next") }
         }
@@ -360,7 +362,9 @@ private fun BudgetCard(
                 Text(item.categoryName, color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(item.currency, color = colors.textSecondary, fontSize = 12.sp)
             }
-            TextButton(onClick = onEdit) { Text("Edit limit") }
+            if (!item.isFrozenHistory) {
+                TextButton(onClick = onEdit) { Text("Edit limit") }
+            }
             if (current) IconButton(onClick = onDelete) {
                 Icon(Icons.Filled.Delete, contentDescription = "Delete budget", tint = colors.textSecondary)
             }

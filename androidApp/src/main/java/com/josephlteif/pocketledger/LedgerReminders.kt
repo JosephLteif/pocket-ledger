@@ -50,7 +50,8 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val prefs = context.reminderPrefs()
         val now = LocalDateTime.now()
         val today = now.toLocalDate()
-        if (!prefs.getBoolean("enabled", false) || !context.canNotify() || now.hour !in 9..20 ||
+        val preferredHour = prefs.getInt("reminder_hour", 9).coerceIn(7, 21)
+        if (!prefs.getBoolean("enabled", false) || !context.canNotify() || now.hour !in preferredHour..21 ||
             prefs.getString("last_day", null) == today.toString()) return Result.success()
 
         val db = openLedgerDatabase(context)
@@ -89,6 +90,7 @@ fun ReminderSettings() {
     val context = LocalContext.current
     val prefs = remember { context.reminderPrefs() }
     var enabled by remember { mutableStateOf(prefs.getBoolean("enabled", false)) }
+    var reminderHour by remember { mutableStateOf(prefs.getInt("reminder_hour", 9).coerceIn(7, 21)) }
     var denied by remember { mutableStateOf(enabled && !context.canNotify()) }
     fun setEnabled(value: Boolean) {
         denied = value && !context.canNotify()
@@ -113,6 +115,37 @@ fun ReminderSettings() {
                 } else setEnabled(it)
             })
         }
+        if (enabled) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Reminder time", Modifier.weight(1f), color = LocalLedgerColors.current.textSecondary)
+                androidx.compose.material3.TextButton(
+                    enabled = reminderHour > 7,
+                    onClick = {
+                        reminderHour -= 1
+                        prefs.edit().putInt("reminder_hour", reminderHour).apply()
+                    },
+                ) { Text("−") }
+                Text(formatReminderHour(reminderHour), color = LocalLedgerColors.current.textPrimary)
+                androidx.compose.material3.TextButton(
+                    enabled = reminderHour < 21,
+                    onClick = {
+                        reminderHour += 1
+                        prefs.edit().putInt("reminder_hour", reminderHour).apply()
+                    },
+                ) { Text("+") }
+            }
+        }
         if (denied) Text("Allow notifications in Android settings to receive reminders.", color = LocalLedgerColors.current.expense)
     }
+}
+
+internal fun formatReminderHour(hour24: Int): String {
+    val h = hour24.coerceIn(0, 23)
+    val suffix = if (h < 12) "AM" else "PM"
+    val h12 = when {
+        h == 0 -> 12
+        h > 12 -> h - 12
+        else -> h
+    }
+    return "$h12:00 $suffix"
 }

@@ -710,6 +710,13 @@ private func financeIntentAnalyticsTransaction(
         categoryId: transaction.categoryID?.uuidString,
         outflows: outflows,
         inflows: inflows,
+        exchangeRate: transaction.exchangeRate.map {
+            ExchangeRateSpec(
+                baseCurrency: $0.baseCurrency.rawValue,
+                quoteCurrency: $0.quoteCurrency.rawValue,
+                quoteUnitsPerBaseUnit: NSDecimalNumber(decimal: $0.quoteUnitsPerBaseUnit).stringValue
+            )
+        },
         refundCategoryId: transaction.categoryID?.uuidString ?? transaction.expenseOutflows.first.flatMap { transaction.categoryID(for: $0)?.uuidString }
     )
 }

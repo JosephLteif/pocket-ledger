@@ -79,7 +79,7 @@ enum BillScannerParser {
         let shared = LedgerBillParser.shared.parsePayment(text: text)
         return Payment(
             totals: shared.totals.compactMap { amount in
-                LedgerCurrency(rawValue: amount.currency).map { Money(currency: $0, minorUnits: amount.minorUnits.int64Value) }
+                LedgerCurrency(rawValue: amount.currency).map { Money(currency: $0, minorUnits: amount.minorUnits) }
             },
             currencies: shared.currencies.compactMap(LedgerCurrency.init(rawValue:)),
             hasPrintedTotal: shared.hasPrintedTotal
@@ -104,7 +104,7 @@ enum BillScannerParser {
                 unitPriceText: item.unitPriceMinorUnits.map {
                     currency.formattedInput(minorUnits: $0.int64Value, locale: locale)
                 } ?? "",
-                lineTotalText: currency.formattedInput(minorUnits: item.lineTotalMinorUnits.int64Value, locale: locale)
+                lineTotalText: currency.formattedInput(minorUnits: item.lineTotalMinorUnits, locale: locale)
             )
         }
     }

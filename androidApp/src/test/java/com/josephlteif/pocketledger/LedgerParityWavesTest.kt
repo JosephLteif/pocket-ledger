@@ -73,4 +73,14 @@ class LedgerParityWavesTest {
         assertEquals("12:00 PM", formatReminderHour(12))
         assertEquals("7:00 PM", formatReminderHour(19))
     }
+
+    @Test
+    fun expenseSplitRemainderAllowsLoanEqualToPaymentAfterReturnedMoney() {
+        // Paid $35, got $25 returned, $10 lent -> $0 personal expense (valid)
+        assertEquals(0L, computeExpenseSplitRemainderMinor(3_500L, 2_500L, listOf(1_000L)))
+        // Paid $35, got $25 returned, $5 lent -> $5 personal expense
+        assertEquals(500L, computeExpenseSplitRemainderMinor(3_500L, 2_500L, listOf(500L)))
+        // Paid $35, got $25 returned, $10.01 lent -> invalid
+        assertNull(computeExpenseSplitRemainderMinor(3_500L, 2_500L, listOf(1_001L)))
+    }
 }

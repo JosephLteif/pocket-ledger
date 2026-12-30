@@ -88,6 +88,38 @@ private data class SplitLegDraft(
     val categoryId: String?,
 )
 
+data class ExpenseLoanInput(
+    val borrowerName: String,
+    val contactId: String?,
+    val amountMinor: Long,
+)
+
+private data class ExpenseLoanDraft(
+    val id: String,
+    val selectedPersonName: String? = null,
+    val customBorrower: String = "",
+    val amountText: String = "",
+)
+
+fun computeExpenseSplitRemainderMinor(
+    paymentMinor: Long,
+    returnedMinor: Long,
+    loanMinors: List<Long>,
+): Long? {
+    if (paymentMinor <= 0L || returnedMinor < 0L || loanMinors.any { it <= 0L }) return null
+    val loanTotal = loanMinors.fold(0L) { acc, v ->
+        try {
+            Math.addExact(acc, v)
+        } catch (_: ArithmeticException) {
+            return null
+        }
+    }
+    if (loanTotal > paymentMinor) return null
+    val afterLoans = paymentMinor - loanTotal
+    if (returnedMinor > afterLoans) return null
+    return afterLoans - returnedMinor
+}
+
 private data class ReturnedLegDraft(
     val id: String,
     val accountId: String,
@@ -101,11 +133,12 @@ fun TransactionEditorSheet(
     accounts: List<LedgerAccount>,
     categories: List<LedgerCategoryEntity>,
     exchangeRates: List<LedgerExchangeRateEntity>,
+    loanPeople: List<LoanPersonEntry> = emptyList(),
     busy: Boolean,
     error: String?,
     dismiss: () -> Unit,
     onSaveEntry: (existing: LedgerEntry?, account: LedgerAccount, isExpense: Boolean, amountMinor: Long, note: String, categoryId: String?, createdAt: Long, pendingReceipts: List<LedgerReceiptEntity>) -> Unit,
-    onSaveSplitTransaction: (legs: List<SplitLegInput>, note: String, createdAt: Long, pendingReceipts: List<LedgerReceiptEntity>) -> Unit,
+    onSaveSplitTransaction: (legs: List<SplitLegInput>, note: String, createdAt: Long, pendingReceipts: List<LedgerReceiptEntity>, expenseLoans: List<ExpenseLoanInput>) -> Unit,
     onDuplicateEntry: (LedgerEntry) -> Unit,
     onSaveAsTemplate: (LedgerTemplateEntity) -> Unit,
     onDeleteEntry: (LedgerEntry) -> Unit,
@@ -151,6 +184,8 @@ fun TransactionEditorSheet(
     var extraLegs by remember(form.mode, form.entry?.id) { mutableStateOf<List<SplitLegDraft>>(emptyList()) }
     // Returned money legs added inside "More options" (matching iOS)
     var returnedLegs by remember(form.mode, form.entry?.id) { mutableStateOf<List<ReturnedLegDraft>>(emptyList()) }
+    // Part of this payment lent out (matching iOS expenseLoanSection)
+    var expenseLoanDrafts by remember(form.mode, form.entry?.id) { mutableStateOf<List<ExpenseLoanDraft>>(emptyList()) }
 
     val fromAccount = selectableAccounts.firstOrNull { it.id == fromId } ?: initialAccount
     val transferPeers = activeAccounts.filter { fromAccount != null && it.id != fromAccount.id }
@@ -189,6 +224,26 @@ fun TransactionEditorSheet(
         if (legMinor <= 0L) return@mapNotNull null
         SplitLegInput(acc, legMinor, false, categoryId)
     }
+    val parsedExpenseLoans = expenseLoanDrafts.mapNotNull { draft ->
+        val name = (draft.selectedPersonName ?: draft.customBorrower).trim()
+        if (name.isEmpty()) return@mapNotNull null
+        val loanMinor = parseSheetAmount(draft.amountText, currency, separator) ?: return@mapNotNull null
+        if (loanMinor <= 0L) return@mapNotNull null
+        val contactId = loanPeople.firstOrNull { it.name.equals(name, ignoreCase = true) }?.contactId
+        ExpenseLoanInput(name, contactId, loanMinor)
+    }
+    val returnedInPaymentCurrencyMinor = parsedReturnedLegs
+        .filter { it.account.currency == currency }
+        .sumOf { it.amountMinor }
+    val expenseRemainderAfterLoans = if (minor != null && minor > 0L && expenseLoanDrafts.isNotEmpty() && parsedExpenseLoans.size == expenseLoanDrafts.size) {
+        computeExpenseSplitRemainderMinor(minor, returnedInPaymentCurrencyMinor, parsedExpenseLoans.map { it.amountMinor })
+    } else null
+    val expenseLoansValid = expenseLoanDrafts.isEmpty() || (
+        !isSplit &&
+            fromAccount?.isCashOrBank() == true &&
+            parsedExpenseLoans.size == expenseLoanDrafts.size &&
+            expenseRemainderAfterLoans != null
+        )
 
     val convertedToMinor = crossCurrencyPair?.let { (fromCur, toCur) ->
         computeConvertedToMinor(minor, fromCur, toCur, rateText, separator)
@@ -199,7 +254,8 @@ fun TransactionEditorSheet(
     val baseValid = isSheetValid(kind, minor, amountError, fromAccount, toAccount, convertedToMinor)
     val valid = baseValid &&
         (!isSplit || parsedExtraLegs.size == extraLegs.size) &&
-        (returnedLegs.isEmpty() || parsedReturnedLegs.size == returnedLegs.size)
+        (returnedLegs.isEmpty() || parsedReturnedLegs.size == returnedLegs.size) &&
+        expenseLoansValid
 
     val isDirty = amount != initialAmountStr ||
         note != form.entry?.note.orEmpty() ||
@@ -208,6 +264,7 @@ fun TransactionEditorSheet(
         selectedDate != initialDate ||
         extraLegs.isNotEmpty() ||
         returnedLegs.isNotEmpty() ||
+        expenseLoanDrafts.isNotEmpty() ||
         pendingReceipts.isNotEmpty()
 
     val requestClose: () -> Unit = {
@@ -262,7 +319,7 @@ fun TransactionEditorSheet(
                             onSaveTransfer(source, destination, value, toMinor, trimmedNote, dateMillis)
                         }
                         isScheduled -> onSaveSchedule(requireNotNull(fromAccount), kind == TxKind.EXPENSE, requireNotNull(minor), trimmedNote, frequency.code, categoryId)
-                        isSplit || parsedReturnedLegs.isNotEmpty() -> {
+                        isSplit || parsedReturnedLegs.isNotEmpty() || parsedExpenseLoans.isNotEmpty() -> {
                             val mainLeg = SplitLegInput(requireNotNull(fromAccount), requireNotNull(minor), kind == TxKind.EXPENSE, categoryId)
                             val allLegs = listOf(mainLeg) + parsedExtraLegs + parsedReturnedLegs
                             onSaveSplitTransaction(
@@ -270,6 +327,7 @@ fun TransactionEditorSheet(
                                 trimmedNote.ifBlank { if (parsedReturnedLegs.isNotEmpty()) "Purchase with change" else "" },
                                 dateMillis,
                                 pendingReceipts,
+                                parsedExpenseLoans,
                             )
                         }
                         else -> onSaveEntry(null, requireNotNull(fromAccount), kind == TxKind.EXPENSE, requireNotNull(minor), trimmedNote, categoryId, dateMillis, pendingReceipts)
@@ -411,9 +469,9 @@ fun TransactionEditorSheet(
                     }
                 }
 
-                // iOS-style "More options" disclosure for Expense (Schedule & Returned money)
+                // iOS-style "More options" disclosure for Expense (Schedule, Returned money & Loan)
                 if (!isEditing && kind == TxKind.EXPENSE) {
-                    if (showsExpenseOptions || isScheduled || returnedLegs.isNotEmpty()) {
+                    if (showsExpenseOptions || isScheduled || returnedLegs.isNotEmpty() || expenseLoanDrafts.isNotEmpty()) {
                         TimingSelectorSection(
                             isScheduled = isScheduled,
                             frequency = frequency,
@@ -422,6 +480,7 @@ fun TransactionEditorSheet(
                                 if (it) {
                                     extraLegs = emptyList()
                                     returnedLegs = emptyList()
+                                    expenseLoanDrafts = emptyList()
                                 }
                             },
                             onFrequencyChange = { frequency = it },
@@ -442,6 +501,27 @@ fun TransactionEditorSheet(
                                     returnedLegs = returnedLegs.filterNot { it.id == id }
                                 },
                             )
+                            ExpenseLoanSectionCard(
+                                currency = currency,
+                                separator = separator,
+                                loanPeople = loanPeople,
+                                drafts = expenseLoanDrafts,
+                                canAttachLoan = !isSplit && fromAccount?.isCashOrBank() == true,
+                                remainderMinor = expenseRemainderAfterLoans,
+                                hasInvalidTotal = expenseLoanDrafts.isNotEmpty() && parsedExpenseLoans.size == expenseLoanDrafts.size && minor != null && minor > 0L && expenseRemainderAfterLoans == null,
+                                onToggle = { enabled ->
+                                    expenseLoanDrafts = if (enabled) listOf(ExpenseLoanDraft(UUID.randomUUID().toString())) else emptyList()
+                                },
+                                onAddDraft = {
+                                    expenseLoanDrafts = expenseLoanDrafts + ExpenseLoanDraft(UUID.randomUUID().toString())
+                                },
+                                onUpdateDraft = { updated ->
+                                    expenseLoanDrafts = expenseLoanDrafts.map { if (it.id == updated.id) updated else it }
+                                },
+                                onRemoveDraft = { id ->
+                                    expenseLoanDrafts = expenseLoanDrafts.filterNot { it.id == id }
+                                },
+                            )
                         }
                     } else {
                         LedgerCard {
@@ -452,7 +532,7 @@ fun TransactionEditorSheet(
                                 Text("More options", color = colors.accent, fontWeight = FontWeight.SemiBold)
                             }
                             Text(
-                                "Schedule or record returned money.",
+                                "Schedule, record returned money or track a loan.",
                                 color = colors.textSecondary,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -746,6 +826,141 @@ private fun ReturnedMoneySectionCard(
             color = colors.textSecondary,
             fontSize = 12.sp,
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ExpenseLoanSectionCard(
+    currency: String,
+    separator: Char,
+    loanPeople: List<LoanPersonEntry>,
+    drafts: List<ExpenseLoanDraft>,
+    canAttachLoan: Boolean,
+    remainderMinor: Long?,
+    hasInvalidTotal: Boolean,
+    onToggle: (Boolean) -> Unit,
+    onAddDraft: () -> Unit,
+    onUpdateDraft: (ExpenseLoanDraft) -> Unit,
+    onRemoveDraft: (String) -> Unit,
+) {
+    val colors = LocalLedgerColors.current
+    LedgerCard {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Part of this payment was lent out",
+                color = colors.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+            )
+            Switch(checked = drafts.isNotEmpty(), onCheckedChange = onToggle)
+        }
+        if (drafts.isNotEmpty()) {
+            if (!canAttachLoan) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Use one cash or bank payment to add a loan to this expense.",
+                    color = colors.expense,
+                    fontSize = 12.sp,
+                )
+            }
+            drafts.forEachIndexed { idx, draft ->
+                HorizontalDivider(color = colors.divider, modifier = Modifier.padding(vertical = 10.dp))
+                if (drafts.size > 1) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Loan ${idx + 1}", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        TextButton(onClick = { onRemoveDraft(draft.id) }) {
+                            Text("Remove loan", color = colors.expense, fontSize = 12.sp)
+                        }
+                    }
+                }
+                if (loanPeople.isNotEmpty()) {
+                    var expanded by remember(draft.id) { mutableStateOf(false) }
+                    ExposedDropdownMenuBox(
+                        expanded = expanded,
+                        onExpandedChange = { expanded = it },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        OutlinedTextField(
+                            value = draft.selectedPersonName ?: "New borrower",
+                            onValueChange = {},
+                            readOnly = true,
+                            singleLine = true,
+                            label = { Text("Borrower") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+                            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true).fillMaxWidth(),
+                        )
+                        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                            DropdownMenuItem(
+                                text = { Text("New borrower") },
+                                onClick = {
+                                    onUpdateDraft(draft.copy(selectedPersonName = null))
+                                    expanded = false
+                                },
+                            )
+                            loanPeople.forEach { person ->
+                                DropdownMenuItem(
+                                    text = { Text(person.name) },
+                                    onClick = {
+                                        onUpdateDraft(draft.copy(selectedPersonName = person.name, customBorrower = ""))
+                                        expanded = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (draft.selectedPersonName == null) {
+                    OutlinedTextField(
+                        value = draft.customBorrower,
+                        onValueChange = { onUpdateDraft(draft.copy(customBorrower = it)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Borrower name") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                OutlinedTextField(
+                    value = draft.amountText,
+                    onValueChange = { onUpdateDraft(draft.copy(amountText = it)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Loan amount ($currency)") },
+                    placeholder = { Text(if (currency == "LBP") "0" else "0${separator}00") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            TextButton(onClick = onAddDraft) {
+                Text("Add another loan", color = colors.accent, fontWeight = FontWeight.SemiBold)
+            }
+            if (remainderMinor != null) {
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Expense portion", color = colors.textSecondary, fontSize = 13.sp)
+                    Text(formatCurrencyAmount(remainderMinor, currency), color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            } else if (hasInvalidTotal) {
+                Text(
+                    "The loans cannot exceed the payment after returned money.",
+                    color = colors.expense,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Enter the full payment above. Each loan portion is tracked under Loans.",
+                color = colors.textSecondary,
+                fontSize = 12.sp,
+            )
+        }
     }
 }
 

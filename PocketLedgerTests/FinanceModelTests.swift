@@ -3103,6 +3103,29 @@ final class FinanceModelTests: XCTestCase {
         XCTAssertNil(financeUndoScheduleRecord(receipt, in: changedSince))
     }
 
+    func testExpenseSplitRemainderAllowsLoansEqualToNetPayment() {
+        let accountID = UUID()
+        let paid = Money(currency: .usd, minorUnits: 3_500)
+        let refund = MoneyMovement(accountID: accountID, money: Money(currency: .usd, minorUnits: 2_500))
+        let loan = Money(currency: .usd, minorUnits: 1_000)
+
+        let exact = financeExpenseSplitRemainder(
+            payment: paid,
+            principals: [loan],
+            refunds: [refund],
+            exchangeRate: nil
+        )
+        XCTAssertEqual(exact, Money(currency: .usd, minorUnits: 0))
+
+        let tooMuch = financeExpenseSplitRemainder(
+            payment: paid,
+            principals: [Money(currency: .usd, minorUnits: 1_001)],
+            refunds: [refund],
+            exchangeRate: nil
+        )
+        XCTAssertNil(tooMuch)
+    }
+
     #if os(macOS)
     func testImportPreparationRejectsStaleInputsAndDropsStagedResults() {
         let table = ImportedTable(id: "transactions", name: "Transactions", columns: [], rows: [])

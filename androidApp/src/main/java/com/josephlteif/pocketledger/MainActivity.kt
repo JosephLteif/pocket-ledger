@@ -417,9 +417,11 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         note: String,
         createdAt: Long = System.currentTimeMillis(),
         pendingReceipts: List<LedgerReceiptEntity> = emptyList(),
+        expenseLoans: List<ExpenseLoanInput> = emptyList(),
     ) {
         val current = snapshot ?: return
         if (busy || legs.isEmpty() || legs.any { it.amountMinor <= 0L }) return
+        if (expenseLoans.any { it.borrowerName.isBlank() || it.amountMinor <= 0L }) return
         val txId = UUID.randomUUID().toString()
         val entries = legs.map { leg ->
             LedgerEntry(
@@ -434,16 +436,35 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
                 transactionId = txId,
             )
         }
+        val firstAccount = legs.first().account
+        val newLoans = expenseLoans.map { loan ->
+            LedgerLoanEntity(
+                id = UUID.randomUUID().toString(),
+                personName = loan.borrowerName.trim(),
+                currency = firstAccount.currency,
+                isLent = true,
+                principalMinor = loan.amountMinor,
+                settledMinor = 0L,
+                contactId = loan.contactId,
+                note = note.ifBlank { null },
+                startedAt = createdAt,
+                fundingMode = "cashMovement",
+                fundingAccountId = firstAccount.id,
+                fundingTransactionId = txId,
+            )
+        }
         val firstId = entries.first().id
         val attached = pendingReceipts.map { it.copy(entryId = firstId) }
         commit(
             current.copy(
                 entries = (entries.asReversed() + current.entries).sortedByDescending { it.createdAt },
                 receipts = current.receipts + attached,
+                loans = current.loans + newLoans,
             ),
         ) {
             database.ledger().insertAll(entries)
             attached.forEach { database.ledger().insert(it) }
+            newLoans.forEach { database.ledger().insert(it) }
         }
     }
 
@@ -1828,6 +1849,7 @@ class MainActivity : FragmentActivity() {
                                         accounts = ledger.accounts,
                                         categories = ledger.categories,
                                         exchangeRates = ledger.exchangeRates,
+                                        loanPeople = buildLoanPeople(ledger.loanContacts, ledger.loans),
                                         busy = model.busy,
                                         error = model.error,
                                         dismiss = { model.show(null) },

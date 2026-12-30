@@ -941,6 +941,9 @@ struct LedgerTransaction: Identifiable, Codable, Equatable {
               ) else {
             return outflows
         }
+        guard expense.minorUnits > 0 else {
+            return []
+        }
         payment.money = Money(
             currency: payment.money.currency,
             minorUnits: expense.minorUnits
@@ -1629,11 +1632,11 @@ func financeExpenseSplitRemainder(
         principalTotal = sum
     }
     guard payment.currency == currency,
-          principalTotal > 0, principalTotal < payment.minorUnits else { return nil }
+          principalTotal > 0, principalTotal <= payment.minorUnits else { return nil }
     var remaining = payment.minorUnits - principalTotal
     for refund in refunds {
         guard let amount = financeConvertedMinorUnits(refund.money, to: payment.currency, using: exchangeRate),
-              amount >= 0, amount < remaining else { return nil }
+              amount >= 0, amount <= remaining else { return nil }
         remaining -= amount
     }
     return Money(currency: payment.currency, minorUnits: remaining)

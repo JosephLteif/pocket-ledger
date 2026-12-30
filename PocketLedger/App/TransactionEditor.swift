@@ -1830,7 +1830,7 @@ struct TransactionEditor: View {
                 refunds: parsedInflows,
                 exchangeRate: appliedExchangeRate
             ) != nil else {
-                return ("The loans must total less than the payment after returned money.", nil)
+                return ("The loans cannot exceed the payment after returned money.", nil)
             }
         }
 

@@ -1,4 +1,5 @@
 import Foundation
+import LedgerShared
 
 struct AssetTrackingError: LocalizedError {
     let message: String
@@ -18,84 +19,144 @@ enum FinanceAssetTracking {
     }
 
     static func pricePerGram(account: Account, metal: PreciousMetal, data: FinanceData) -> Decimal? {
-        let setting = account.tracking?.metalPricing.first { $0.metal == metal }
-        if setting?.mode == .manual {
-            guard let price = setting?.manualPricePerGram, !price.isNaN, price > 0 else { return nil }
-            return price
-        }
-        guard setting?.isAutomaticEnabled == true else { return nil }
-        guard let quote = data.metalQuotes.first(where: { $0.metal == metal }),
-              !quote.usdPricePerTroyOunce.isNaN, quote.usdPricePerTroyOunce > 0 else { return nil }
-        var price = quote.usdPricePerTroyOunce / MetalWeightUnit.troyOunces.gramsPerUnit
-        if account.currency != .usd {
-            if let rate = data.exchangeRates.first(where: { $0.baseCurrency == .usd && $0.quoteCurrency == account.currency }), rate.quoteUnitsPerBaseUnit > 0 {
-                price *= rate.quoteUnitsPerBaseUnit
-            } else if let rate = data.exchangeRates.first(where: { $0.quoteCurrency == .usd && $0.baseCurrency == account.currency }), rate.quoteUnitsPerBaseUnit > 0 {
-                price /= rate.quoteUnitsPerBaseUnit
-            } else { return nil }
-        }
-        return price > 0 && !price.isNaN ? price : nil
+        guard let price = LedgerAssets.shared.pricePerGram(
+            accountId: account.id.uuidString,
+            accountCurrency: account.currency.rawValue,
+            metal: metal.rawValue,
+            snapshot: sharedSnapshot(account: account, data: data)
+        ) else { return nil }
+        return Decimal(price.doubleValue)
     }
 
     static func valuation(account: Account, recordedBalance: Money, data: FinanceData) -> Money {
-        guard let tracking = account.tracking else { return recordedBalance }
-        if account.type == .investment
-            || (account.type == .physicalAsset && tracking.physicalAssetSubtype == .other) {
-            return (try? money((Decimal(recordedBalance.minorUnits) + Decimal(tracking.unrealizedMinorUnits)) / Decimal(account.currency.minorUnitScale), currency: account.currency)) ?? recordedBalance
-        }
-        guard account.type == .physicalAsset, !tracking.metalPurchases.isEmpty else { return recordedBalance }
-        let amount = tracking.metalPurchases.reduce(Decimal.zero) { total, purchase in
-            if let price = pricePerGram(account: account, metal: purchase.metal, data: data) {
-                return total + purchase.pureWeightGrams * price
-            }
-            return total + Decimal(purchase.remainingCost.minorUnits) / Decimal(account.currency.minorUnitScale)
-        }
-        return (try? money(amount, currency: account.currency)) ?? recordedBalance
+        return Money(
+            currency: account.currency,
+            minorUnits: LedgerAssets.shared.accountEstimatedValueMinor(
+                account: sharedAccount(account),
+                recordedMinor: recordedBalance.minorUnits,
+                snapshot: sharedSnapshot(account: account, data: data)
+            )
+        )
     }
 
     static func gainLoss(account: Account, recordedBalance: Money, data: FinanceData) -> Money? {
-        guard let tracking = account.tracking else { return nil }
-        let realized: Decimal
-        switch account.type {
-        case .physicalAsset:
-            if tracking.physicalAssetSubtype == .other {
-                guard tracking.metalPurchases.isEmpty, !tracking.investmentEntries.isEmpty else { return nil }
-                realized = tracking.investmentEntries.filter { $0.kind == .sale }.reduce(Decimal.zero) { $0 + Decimal($1.amount.minorUnits) }
-            } else {
-                guard !tracking.metalPurchases.isEmpty,
-                      tracking.metalPurchases.allSatisfy({ $0.remainingWeightGrams == 0 || pricePerGram(account: account, metal: $0.metal, data: data) != nil }) else { return nil }
-                realized = tracking.metalPurchases.reduce(Decimal.zero) { total, purchase in
-                    total + purchase.sales.reduce(Decimal.zero) { $0 + Decimal($1.gain.minorUnits) }
-                }
-            }
-        case .investment:
-            realized = tracking.investmentEntries.filter { $0.kind == .realization }.reduce(Decimal.zero) { $0 + Decimal($1.amount.minorUnits) }
-        default:
-            return nil
-        }
-        let value = valuation(account: account, recordedBalance: recordedBalance, data: data)
-        return try? money((Decimal(value.minorUnits) - Decimal(recordedBalance.minorUnits) + realized) / Decimal(account.currency.minorUnitScale), currency: account.currency)
+        guard let gain = LedgerAssets.shared.accountGainLossMinor(
+            account: sharedAccount(account),
+            recordedMinor: recordedBalance.minorUnits,
+            snapshot: sharedSnapshot(account: account, data: data)
+        ) else { return nil }
+        return Money(currency: account.currency, minorUnits: gain.int64Value)
     }
 
     static func gainLoss(account: Account, metal: PreciousMetal, data: FinanceData) -> Money? {
-        guard account.type == .physicalAsset, let tracking = account.tracking else { return nil }
-        let purchases = tracking.metalPurchases.filter { $0.metal == metal }
-        guard !purchases.isEmpty else { return nil }
+        guard let gain = LedgerAssets.shared.metalGainLossMinor(
+            account: sharedAccount(account),
+            metal: metal.rawValue,
+            snapshot: sharedSnapshot(account: account, data: data)
+        ) else { return nil }
+        return Money(currency: account.currency, minorUnits: gain.int64Value)
+    }
 
-        let price = pricePerGram(account: account, metal: metal, data: data)
-        guard purchases.allSatisfy({ $0.remainingWeightGrams == 0 || price != nil }) else { return nil }
+    private static func sharedAccount(_ account: Account) -> LedgerShared.LedgerAssetAccount {
+        LedgerShared.LedgerAssetAccount(
+            id: account.id.uuidString,
+            type: account.type.rawValue,
+            currency: account.currency.rawValue,
+            physicalAssetSubtype: account.tracking?.physicalAssetSubtype?.rawValue,
+            metalType: nil,
+            metalQuantity: nil,
+            metalSpotMinor: nil
+        )
+    }
 
-        let scale = Decimal(account.currency.minorUnitScale)
-        let marketValue = purchases.reduce(Decimal.zero) { total, purchase in
-            total + purchase.pureWeightGrams * (price ?? Decimal.zero)
+    private static func sharedSnapshot(account: Account, data: FinanceData) -> LedgerShared.LedgerAssetSnapshot {
+        let tracking = account.tracking
+        return LedgerShared.LedgerAssetSnapshot(
+            metalPurchases: sharedMetalPurchases(tracking?.metalPurchases ?? [], accountID: account.id.uuidString),
+            metalSales: sharedMetalSales(tracking?.metalPurchases ?? []),
+            metalPrices: sharedMetalPrices(tracking?.metalPricing ?? [], accountID: account.id.uuidString),
+            metalQuotes: data.metalQuotes.map(sharedMetalQuote),
+            exchangeRates: data.exchangeRates.map(sharedExchangeRate),
+            investmentEntries: (tracking?.investmentEntries ?? []).map {
+                sharedInvestmentEntry($0, accountID: account.id.uuidString)
+            }
+        )
+    }
+
+    private static func sharedMetalPurchases(
+        _ purchases: [MetalPurchase], accountID: String
+    ) -> [LedgerShared.LedgerMetalLot] {
+        purchases.map { purchase in
+            LedgerShared.LedgerMetalLot(
+                id: purchase.id.uuidString,
+                accountId: accountID,
+                metal: purchase.metal.rawValue,
+                quantity: decimalText(purchase.quantity),
+                weightPerItem: decimalText(purchase.weightPerItem),
+                unit: purchase.unit.rawValue,
+                purity: decimalText(purchase.purity),
+                totalCostMinor: purchase.totalCost.minorUnits,
+                currency: purchase.totalCost.currency.rawValue
+            )
         }
-        let remainingCost = purchases.reduce(Decimal.zero) {
-            $0 + Decimal($1.remainingCost.minorUnits) / scale
+    }
+
+    private static func sharedMetalSales(_ purchases: [MetalPurchase]) -> [LedgerShared.LedgerMetalSale] {
+        purchases.flatMap { purchase in
+            purchase.sales.map { sale in
+                LedgerShared.LedgerMetalSale(
+                    purchaseId: purchase.id.uuidString,
+                    weightGrams: decimalText(sale.weightGrams),
+                    proceedsMinor: sale.proceeds.minorUnits,
+                    costMinor: sale.cost.minorUnits
+                )
+            }
         }
-        let realized = purchases.reduce(Decimal.zero) { total, purchase in
-            total + purchase.sales.reduce(Decimal.zero) { $0 + Decimal($1.gain.minorUnits) / scale }
+    }
+
+    private static func sharedMetalPrices(
+        _ prices: [MetalPriceSetting], accountID: String
+    ) -> [LedgerShared.LedgerMetalPrice] {
+        prices.map { price in
+            LedgerShared.LedgerMetalPrice(
+                accountId: accountID,
+                metal: price.metal.rawValue,
+                mode: price.mode.rawValue,
+                manualPricePerGram: price.manualPricePerGram.map { decimalText($0) },
+                automaticEnabled: price.isAutomaticEnabled
+            )
         }
-        return try? money(marketValue + realized - remainingCost, currency: account.currency)
+    }
+
+    private static func sharedMetalQuote(_ quote: MetalQuote) -> LedgerShared.LedgerMetalQuote {
+        LedgerShared.LedgerMetalQuote(
+            metal: quote.metal.rawValue,
+            usdPricePerTroyOunce: decimalText(quote.usdPricePerTroyOunce)
+        )
+    }
+
+    private static func sharedExchangeRate(_ rate: ExchangeRate) -> LedgerShared.ExchangeRateSpec {
+        LedgerShared.ExchangeRateSpec(
+            baseCurrency: rate.baseCurrency.rawValue,
+            quoteCurrency: rate.quoteCurrency.rawValue,
+            quoteUnitsPerBaseUnit: decimalText(rate.quoteUnitsPerBaseUnit)
+        )
+    }
+
+    private static func sharedInvestmentEntry(
+        _ entry: InvestmentEntry, accountID: String
+    ) -> LedgerShared.LedgerInvestmentEntry {
+        LedgerShared.LedgerInvestmentEntry(
+            accountId: accountID,
+            kind: entry.kind.rawValue,
+            amountMinor: entry.amount.minorUnits,
+            previousUnrealizedMinor: entry.previousUnrealizedMinorUnits,
+            unrealizedReductionMinor: entry.unrealizedReductionMinorUnits.map { KotlinLong(longLong: $0) }
+        )
+    }
+
+    private static func decimalText(_ value: Decimal) -> String {
+        NSDecimalNumber(decimal: value).stringValue
     }
 
     private static func accountIndex(_ id: UUID, type: AccountType, in data: FinanceData) throws -> Int {

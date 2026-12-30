@@ -1,195 +1,164 @@
 package com.josephlteif.pocketledger
 
+import com.josephlteif.pocketledger.shared.ExchangeRateSpec
+import com.josephlteif.pocketledger.shared.GRAMS_PER_TROY_OUNCE as SharedGramsPerTroyOunce
+import com.josephlteif.pocketledger.shared.INVESTMENT_GAIN_LOSS_CATEGORY_ID as SharedInvestmentGainLossCategoryId
+import com.josephlteif.pocketledger.shared.LedgerAssetAccount
+import com.josephlteif.pocketledger.shared.LedgerAssetSnapshot
+import com.josephlteif.pocketledger.shared.LedgerAssets
+import com.josephlteif.pocketledger.shared.LedgerInvestmentEntry
+import com.josephlteif.pocketledger.shared.LedgerMetalLot
+import com.josephlteif.pocketledger.shared.LedgerMetalPrice
+import com.josephlteif.pocketledger.shared.LedgerMetalQuote
+import com.josephlteif.pocketledger.shared.LedgerMetalSale
 import java.math.BigDecimal
-import java.math.MathContext
 import java.math.RoundingMode
 
-val GRAMS_PER_TROY_OUNCE: BigDecimal = BigDecimal("31.1034768")
-const val INVESTMENT_GAIN_LOSS_CATEGORY_ID = "D813760A-098C-4534-BEC3-5A723A3B9901"
+val GRAMS_PER_TROY_OUNCE: BigDecimal = SharedGramsPerTroyOunce.toString().toBigDecimal()
+const val INVESTMENT_GAIN_LOSS_CATEGORY_ID = SharedInvestmentGainLossCategoryId
 
 data class PurityPreset(val label: String, val finenessText: String)
 
-val GoldPurityPresets: List<PurityPreset> = listOf(
-    PurityPreset("24K · 999", "999"),
-    PurityPreset("22K · 916.7", "916.7"),
-    PurityPreset("21K · 875", "875"),
-    PurityPreset("18K · 750", "750"),
-    PurityPreset("14K · 585", "585"),
-    PurityPreset("9K · 375", "375"),
-)
-
-val SilverPurityPresets: List<PurityPreset> = listOf(
-    PurityPreset("999 Fine", "999"),
-    PurityPreset("925 Sterling", "925"),
-    PurityPreset("900 Coin", "900"),
-    PurityPreset("800", "800"),
-)
+val GoldPurityPresets: List<PurityPreset> = LedgerAssets.goldPurityPresets.map { PurityPreset(it.label, it.finenessText) }
+val SilverPurityPresets: List<PurityPreset> = LedgerAssets.silverPurityPresets.map { PurityPreset(it.label, it.finenessText) }
 
 fun currencyMinorScale(currency: String): BigDecimal =
-    if (currency == "LBP") BigDecimal.ONE else BigDecimal(100)
+    LedgerAssets.currencyMinorScale(currency)?.asBigDecimal() ?: BigDecimal.ZERO
 
 fun roundMajorToMinorUnits(major: BigDecimal, currency: String): Long =
-    major.multiply(currencyMinorScale(currency)).setScale(0, RoundingMode.HALF_UP).longValueExact()
+    LedgerAssets.roundMajorToMinorUnits(major.toPlainString(), currency)
+        ?: throw ArithmeticException("Amount cannot be represented in minor units.")
 
-fun unitGramsPerUnit(unit: String): BigDecimal =
-    if (unit == "troyOunces" || unit == "ounce") GRAMS_PER_TROY_OUNCE else BigDecimal.ONE
+fun unitGramsPerUnit(unit: String): BigDecimal = LedgerAssets.unitGramsPerUnit(unit).asBigDecimal()
 
-fun LedgerMetalPurchaseEntity.totalWeightGrams(): BigDecimal {
-    val qty = quantity.toBigDecimalOrNull() ?: BigDecimal.ZERO
-    val weight = weightPerItem.toBigDecimalOrNull() ?: BigDecimal.ZERO
-    return qty.multiply(weight).multiply(unitGramsPerUnit(unit))
-}
+fun LedgerMetalPurchaseEntity.totalWeightGrams(): BigDecimal =
+    LedgerAssets.totalWeightGrams(asAssetLot()).asBigDecimal()
 
-fun LedgerMetalPurchaseEntity.remainingWeightGrams(sales: List<LedgerMetalSaleEntity>): BigDecimal {
-    val sold = sales.filter { it.purchaseId == id }
-        .fold(BigDecimal.ZERO) { acc, s -> acc + (s.weightGrams.toBigDecimalOrNull() ?: BigDecimal.ZERO) }
-    val rem = totalWeightGrams() - sold
-    return if (rem.signum() > 0) rem else BigDecimal.ZERO
-}
+fun LedgerMetalPurchaseEntity.remainingWeightGrams(sales: List<LedgerMetalSaleEntity>): BigDecimal =
+    LedgerAssets.remainingWeightGrams(asAssetLot(), sales.asAssetSales().asSnapshot()).asBigDecimal()
 
-fun LedgerMetalPurchaseEntity.remainingQuantity(sales: List<LedgerMetalSaleEntity>): BigDecimal {
-    val perItemGrams = (weightPerItem.toBigDecimalOrNull() ?: BigDecimal.ZERO).multiply(unitGramsPerUnit(unit))
-    if (perItemGrams.signum() <= 0) return BigDecimal.ZERO
-    return remainingWeightGrams(sales).divide(perItemGrams, 6, RoundingMode.HALF_UP).stripTrailingZeros()
-}
+fun LedgerMetalPurchaseEntity.remainingQuantity(sales: List<LedgerMetalSaleEntity>): BigDecimal =
+    LedgerAssets.remainingQuantity(asAssetLot(), sales.asAssetSales().asSnapshot()).asBigDecimal()
 
-fun LedgerMetalPurchaseEntity.pureWeightGrams(sales: List<LedgerMetalSaleEntity>): BigDecimal {
-    val p = purity.toBigDecimalOrNull() ?: BigDecimal.ONE
-    return remainingWeightGrams(sales).multiply(p)
-}
+fun LedgerMetalPurchaseEntity.pureWeightGrams(sales: List<LedgerMetalSaleEntity>): BigDecimal =
+    LedgerAssets.pureWeightGrams(asAssetLot(), sales.asAssetSales().asSnapshot()).asBigDecimal()
 
-fun LedgerMetalPurchaseEntity.remainingCostMinor(sales: List<LedgerMetalSaleEntity>): Long {
-    val soldCost = sales.filter { it.purchaseId == id }.sumOf { it.costMinor }
-    return (totalCostMinor - soldCost).coerceAtLeast(0L)
-}
+fun LedgerMetalPurchaseEntity.remainingCostMinor(sales: List<LedgerMetalSaleEntity>): Long =
+    LedgerAssets.remainingCostMinor(asAssetLot(), sales.asAssetSales().asSnapshot())
 
-fun pricePerGramFor(accountId: String, metal: String, prices: List<LedgerMetalPriceEntity>): BigDecimal? {
-    val setting = prices.firstOrNull { it.accountId == accountId && it.metal.equals(metal, ignoreCase = true) }
-        ?: return null
-    return setting.manualPricePerGram?.toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
-}
+fun pricePerGramFor(accountId: String, metal: String, prices: List<LedgerMetalPriceEntity>): BigDecimal? =
+    LedgerAssets.pricePerGram(accountId, "USD", metal, prices.asAssetSnapshot())?.asBigDecimal()
 
 fun lotEstimatedValueMinor(
     purchase: LedgerMetalPurchaseEntity,
     sales: List<LedgerMetalSaleEntity>,
     prices: List<LedgerMetalPriceEntity>,
-): Long? {
-    val remWeight = purchase.remainingWeightGrams(sales)
-    if (remWeight.signum() <= 0) return 0L
-    val ppg = pricePerGramFor(purchase.accountId, purchase.metal, prices) ?: return null
-    val pureGrams = purchase.pureWeightGrams(sales)
-    return roundMajorToMinorUnits(pureGrams.multiply(ppg), purchase.currency)
-}
+): Long? = LedgerAssets.lotEstimatedValueMinor(
+    purchase.asAssetLot(),
+    LedgerAssetSnapshot(
+        metalPurchases = listOf(purchase.asAssetLot()),
+        metalSales = sales.asAssetSales(),
+        metalPrices = prices.map(LedgerMetalPriceEntity::asAssetPrice),
+        metalQuotes = emptyList(),
+        exchangeRates = emptyList(),
+        investmentEntries = emptyList(),
+    ),
+)
 
 fun computeMetalSaleCostMinor(
     purchase: LedgerMetalPurchaseEntity,
     sales: List<LedgerMetalSaleEntity>,
     soldWeightGrams: BigDecimal,
-): Long {
-    val remWeight = purchase.remainingWeightGrams(sales)
-    val remCost = purchase.remainingCostMinor(sales)
-    if (remWeight.signum() <= 0 || soldWeightGrams >= remWeight) return remCost
-    val ratio = soldWeightGrams.divide(remWeight, MathContext.DECIMAL128)
-    val costMajor = BigDecimal(remCost).divide(currencyMinorScale(purchase.currency), MathContext.DECIMAL128).multiply(ratio)
-    return roundMajorToMinorUnits(costMajor, purchase.currency).coerceIn(0L, remCost)
-}
+): Long = LedgerAssets.computeMetalSaleCostMinor(
+    purchase.asAssetLot(), sales.asAssetSales().asSnapshot(), soldWeightGrams.toPlainString(),
+)
 
-fun currentUnrealizedMinor(accountId: String, investmentEntries: List<LedgerInvestmentEntryEntity>): Long {
-    val last = investmentEntries.lastOrNull { it.accountId == accountId } ?: return 0L
-    return when (last.kind) {
-        "valuation" -> last.amountMinor
-        "realization" -> last.previousUnrealizedMinor - last.amountMinor
-        "sale" -> last.previousUnrealizedMinor - (last.unrealizedReductionMinor ?: 0L)
-        else -> 0L
-    }
-}
+fun currentUnrealizedMinor(accountId: String, investmentEntries: List<LedgerInvestmentEntryEntity>): Long =
+    LedgerAssets.currentUnrealizedMinor(accountId, investmentEntries.map(LedgerInvestmentEntryEntity::asAssetEntry))
 
-fun accountEstimatedValueMinor(
-    account: LedgerAccount,
-    recordedMinor: Long,
-    snapshot: LedgerSnapshot,
-): Long {
-    if (account.type == "investment") {
-        return recordedMinor + currentUnrealizedMinor(account.id, snapshot.investmentEntries)
-    }
-    if (account.type == "physicalAsset") {
-        val subtype = account.effectivePhysicalSubtype(snapshot)
-        if (subtype == "other") {
-            return recordedMinor + currentUnrealizedMinor(account.id, snapshot.investmentEntries)
-        }
-        val purchases = snapshot.metalPurchases.filter { it.accountId == account.id }
-        if (purchases.isNotEmpty()) {
-            val scale = currencyMinorScale(account.currency)
-            val totalMajor = purchases.fold(BigDecimal.ZERO) { acc, p ->
-                val remWeight = p.remainingWeightGrams(snapshot.metalSales)
-                if (remWeight.signum() <= 0) acc
-                else {
-                    val ppg = pricePerGramFor(account.id, p.metal, snapshot.metalPrices)
-                    val lotMajor = if (ppg != null) {
-                        p.pureWeightGrams(snapshot.metalSales).multiply(ppg)
-                    } else {
-                        BigDecimal(p.remainingCostMinor(snapshot.metalSales)).divide(scale, MathContext.DECIMAL128)
-                    }
-                    acc + lotMajor
-                }
-            }
-            return roundMajorToMinorUnits(totalMajor, account.currency)
-        }
-        return physicalAssetValuationMinor(account, recordedMinor)
-    }
-    return recordedMinor
-}
+fun accountEstimatedValueMinor(account: LedgerAccount, recordedMinor: Long, snapshot: LedgerSnapshot): Long =
+    LedgerAssets.accountEstimatedValueMinor(account.asAssetAccount(), recordedMinor, snapshot.asAssetSnapshot())
 
 fun accountTotalGainLossMinor(
     account: LedgerAccount,
     recordedMinor: Long,
     snapshot: LedgerSnapshot,
-): Long? {
-    if (account.type == "investment") {
-        val entries = snapshot.investmentEntries.filter { it.accountId == account.id }
-        if (entries.isEmpty()) return null
-        val valuation = accountEstimatedValueMinor(account, recordedMinor, snapshot)
-        val realized = entries.filter { it.kind == "realization" }.sumOf { it.amountMinor }
-        return (valuation - recordedMinor) + realized
-    }
-    if (account.type == "physicalAsset") {
-        val subtype = account.effectivePhysicalSubtype(snapshot)
-        if (subtype == "other") {
-            val entries = snapshot.investmentEntries.filter { it.accountId == account.id }
-            if (entries.isEmpty()) return null
-            val valuation = accountEstimatedValueMinor(account, recordedMinor, snapshot)
-            val realized = entries.filter { it.kind == "sale" }.sumOf { it.amountMinor }
-            return (valuation - recordedMinor) + realized
-        }
-        val purchases = snapshot.metalPurchases.filter { it.accountId == account.id }
-        if (purchases.isNotEmpty()) {
-            val allPriced = purchases.all { p ->
-                p.remainingWeightGrams(snapshot.metalSales).signum() <= 0 ||
-                    pricePerGramFor(account.id, p.metal, snapshot.metalPrices) != null
-            }
-            if (!allPriced) return null
-            val valuation = accountEstimatedValueMinor(account, recordedMinor, snapshot)
-            val purchaseIds = purchases.map { it.id }.toSet()
-            val realized = snapshot.metalSales.filter { it.purchaseId in purchaseIds }
-                .sumOf { it.proceedsMinor - it.costMinor }
-            return (valuation - recordedMinor) + realized
-        }
-        val valued = physicalAssetValuationMinor(account, recordedMinor)
-        return if (valued != recordedMinor) valued - recordedMinor else null
-    }
-    return null
-}
+): Long? = LedgerAssets.accountGainLossMinor(account.asAssetAccount(), recordedMinor, snapshot.asAssetSnapshot())
 
-fun LedgerAccount.effectivePhysicalSubtype(snapshot: LedgerSnapshot): String {
-    if (!physicalAssetSubtype.isNullOrBlank()) return physicalAssetSubtype
-    val metals = snapshot.metalPurchases.filter { it.accountId == id }.map { it.metal }.distinct()
-    return when {
-        metals.size > 1 -> "mixed"
-        metals.size == 1 -> metals.single()
-        !metalType.isNullOrBlank() -> metalType
-        else -> "gold"
-    }
-}
+fun LedgerAccount.effectivePhysicalSubtype(snapshot: LedgerSnapshot): String =
+    LedgerAssets.effectivePhysicalSubtype(asAssetAccount(), snapshot.asAssetSnapshot())
 
 fun formatWeightGrams(grams: BigDecimal): String =
     grams.setScale(3, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+
+private fun Double.asBigDecimal(): BigDecimal = toString().toBigDecimal()
+
+private fun LedgerMetalPurchaseEntity.asAssetLot() = LedgerMetalLot(
+    id = id,
+    accountId = accountId,
+    metal = metal,
+    quantity = quantity,
+    weightPerItem = weightPerItem,
+    unit = unit,
+    purity = purity,
+    totalCostMinor = totalCostMinor,
+    currency = currency,
+)
+
+private fun LedgerMetalSaleEntity.asAssetSale() =
+    LedgerMetalSale(purchaseId, weightGrams, proceedsMinor, costMinor)
+
+private fun LedgerMetalPriceEntity.asAssetPrice() = LedgerMetalPrice(
+    accountId = accountId,
+    metal = metal,
+    mode = mode,
+    manualPricePerGram = manualPricePerGram,
+    automaticEnabled = mode == "automatic" && autoConsent,
+)
+
+private fun LedgerInvestmentEntryEntity.asAssetEntry() = LedgerInvestmentEntry(
+    accountId = accountId,
+    kind = kind,
+    amountMinor = amountMinor,
+    previousUnrealizedMinor = previousUnrealizedMinor,
+    unrealizedReductionMinor = unrealizedReductionMinor,
+)
+
+private fun LedgerAccount.asAssetAccount() = LedgerAssetAccount(
+    id = id,
+    type = type,
+    currency = currency,
+    physicalAssetSubtype = physicalAssetSubtype,
+    metalType = metalType,
+    metalQuantity = metalQuantity,
+    metalSpotMinor = metalSpotMinor,
+)
+
+private fun LedgerSnapshot.asAssetSnapshot() = LedgerAssetSnapshot(
+    metalPurchases = metalPurchases.map(LedgerMetalPurchaseEntity::asAssetLot),
+    metalSales = metalSales.map(LedgerMetalSaleEntity::asAssetSale),
+    metalPrices = metalPrices.map(LedgerMetalPriceEntity::asAssetPrice),
+    metalQuotes = emptyList<LedgerMetalQuote>(),
+    exchangeRates = exchangeRates.map { ExchangeRateSpec(it.baseCurrency, it.quoteCurrency, it.rateText) },
+    investmentEntries = investmentEntries.map(LedgerInvestmentEntryEntity::asAssetEntry),
+)
+
+private fun List<LedgerMetalPriceEntity>.asAssetSnapshot() = LedgerAssetSnapshot(
+    metalPurchases = emptyList(),
+    metalSales = emptyList(),
+    metalPrices = map(LedgerMetalPriceEntity::asAssetPrice),
+    metalQuotes = emptyList(),
+    exchangeRates = emptyList(),
+    investmentEntries = emptyList(),
+)
+
+private fun List<LedgerMetalSale>.asSnapshot() = LedgerAssetSnapshot(
+    metalPurchases = emptyList(),
+    metalSales = this,
+    metalPrices = emptyList(),
+    metalQuotes = emptyList(),
+    exchangeRates = emptyList(),
+    investmentEntries = emptyList(),
+)
+
+private fun List<LedgerMetalSaleEntity>.asAssetSales() = map(LedgerMetalSaleEntity::asAssetSale)

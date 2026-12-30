@@ -1,7 +1,12 @@
 package com.josephlteif.pocketledger
 
-import com.josephlteif.pocketledger.shared.ExchangeRateSpec
-import com.josephlteif.pocketledger.shared.LedgerConversion
+import com.josephlteif.pocketledger.shared.CalendarDate as SharedCalendarDate
+import com.josephlteif.pocketledger.shared.LedgerLoanOperations
+import com.josephlteif.pocketledger.shared.LoanFilter as SharedLoanFilter
+import com.josephlteif.pocketledger.shared.LoanOperationContact
+import com.josephlteif.pocketledger.shared.LoanPersonLoan
+import com.josephlteif.pocketledger.shared.LoanSavedExchangeRate
+import com.josephlteif.pocketledger.shared.LoanStatus as SharedLoanStatus
 import java.time.LocalDate
 import kotlin.math.max
 
@@ -76,27 +81,25 @@ fun LedgerLoanEntity.outstandingMinor(): Long =
 
 fun LedgerLoanEntity.isClosed(): Boolean = resolvedAt != null || outstandingMinor() == 0L
 
-fun LedgerLoanEntity.loanStatus(today: LocalDate = LocalDate.now()): LoanStatus {
-    if (resolvedAt != null) return LoanStatus.RESOLVED
-    val outstanding = outstandingMinor()
-    if (outstanding == 0L) return LoanStatus.SETTLED
-    val due = dueDate?.let { epochMillisToLocalDate(it) }
-    if (due != null) {
-        if (due.isBefore(today)) return LoanStatus.OVERDUE
-        if (!due.isAfter(today.plusDays(7))) return LoanStatus.DUE_SOON
-    }
-    return if (settledMinor > 0L) LoanStatus.PARTIALLY_SETTLED else LoanStatus.ACTIVE
-}
+fun LedgerLoanEntity.loanStatus(today: LocalDate = LocalDate.now()): LoanStatus =
+    LedgerLoanOperations.loanStatus(
+        principalMinor,
+        settledMinor,
+        resolvedAt,
+        dueDate?.let { sharedLoanDate(epochMillisToLocalDate(it)) },
+        sharedLoanDate(today),
+    ).toAndroidLoanStatus()
 
-fun LedgerLoanEntity.matchesFilter(filter: LoanFilter, today: LocalDate = LocalDate.now()): Boolean = when (filter) {
-    LoanFilter.ALL -> true
-    LoanFilter.OPEN -> !isClosed()
-    LoanFilter.LENT -> isLent
-    LoanFilter.BORROWED -> !isLent
-    LoanFilter.DUE_SOON -> loanStatus(today) == LoanStatus.DUE_SOON
-    LoanFilter.OVERDUE -> loanStatus(today) == LoanStatus.OVERDUE
-    LoanFilter.SETTLED -> isClosed()
-}
+fun LedgerLoanEntity.matchesFilter(filter: LoanFilter, today: LocalDate = LocalDate.now()): Boolean =
+    LedgerLoanOperations.matchesLoanFilter(
+        filter.toSharedLoanFilter(),
+        isLent,
+        principalMinor,
+        settledMinor,
+        resolvedAt,
+        dueDate?.let { sharedLoanDate(epochMillisToLocalDate(it)) },
+        sharedLoanDate(today),
+    )
 
 fun LedgerAccount.isCashOrBank(): Boolean = !isArchived && (type == "cash" || type == "bankAccount")
 
@@ -106,76 +109,77 @@ fun convertWithSavedRates(
     toCurrency: String,
     rates: List<LedgerExchangeRateEntity>,
 ): Pair<Long, LedgerExchangeRateEntity?>? {
-    if (fromCurrency == toCurrency) return minorUnits to null
-    val match = rates.firstOrNull {
-        (it.baseCurrency == fromCurrency && it.quoteCurrency == toCurrency) ||
-            (it.baseCurrency == toCurrency && it.quoteCurrency == fromCurrency)
-    } ?: return null
-    val spec = ExchangeRateSpec(match.baseCurrency, match.quoteCurrency, match.rateText)
-    val converted = LedgerConversion.convertMinorUnits(minorUnits, fromCurrency, toCurrency, spec) ?: return null
-    return converted to match
+    val converted = LedgerLoanOperations.convertWithSavedRates(
+        minorUnits,
+        fromCurrency,
+        toCurrency,
+        rates.map { LoanSavedExchangeRate(it.id, it.baseCurrency, it.quoteCurrency, it.rateText) },
+    ) ?: return null
+    return converted.minorUnits to rates.firstOrNull { it.id == converted.rateId }
 }
 
 fun buildLoanPeople(
     contacts: List<LedgerLoanContactEntity>,
     loans: List<LedgerLoanEntity>,
 ): List<LoanPersonEntry> {
-    val result = linkedMapOf<String, LoanPersonEntry>()
-    contacts.sortedBy { it.name.lowercase() }.forEach { contact ->
-        val normalized = contact.name.trim().lowercase()
-        if (normalized.isNotEmpty() && normalized !in result) {
-            result[normalized] = LoanPersonEntry(
-                key = "c:${contact.id}",
-                contactId = contact.id,
-                name = contact.name.trim(),
-                isSavedContact = true,
-            )
-        }
-    }
-    loans.filter { !it.hiddenFromPeople }.forEach { loan ->
-        val trimmed = loan.personName.trim()
-        val normalized = trimmed.lowercase()
-        if (trimmed.isNotEmpty() && normalized !in result) {
-            result[normalized] = LoanPersonEntry(
-                key = "n:$normalized",
-                contactId = null,
-                name = trimmed,
-                isSavedContact = false,
-            )
-        }
-    }
-    return result.values.sortedBy { it.name.lowercase() }
+    return LedgerLoanOperations.buildLoanPeople(
+        contacts.map { LoanOperationContact(it.id, it.name) },
+        loans.map { it.toSharedLoan() },
+    ).map { LoanPersonEntry(it.key, it.contactId, it.name, it.isSavedContact) }
 }
 
 fun groupLoansByPerson(
     loans: List<LedgerLoanEntity>,
     contacts: List<LedgerLoanContactEntity>,
 ): List<LoanPersonGroup> {
-    val contactById = contacts.associateBy { it.id }
-    val grouped = loans.groupBy { loan ->
-        val contact = loan.contactId?.let { contactById[it] }
-        if (contact != null) "c:${contact.id}" else "n:${loan.personName.trim().lowercase()}"
-    }
-    return grouped.map { (key, list) ->
-        val first = list.first()
-        val contact = first.contactId?.let { contactById[it] }
-        val name = contact?.name ?: first.personName
-        val openCount = list.count { !it.isClosed() }
-        val settledCount = list.size - openCount
-        val netByCurrency = list.groupBy { it.currency }.mapValues { (_, curLoans) ->
-            curLoans.sumOf { loan ->
-                val out = loan.outstandingMinor()
-                if (loan.isLent) out else -out
-            }
-        }
+    val loanById = loans.associateBy { it.id }
+    return LedgerLoanOperations.groupLoansByPerson(
+        loans.map { it.toSharedLoan() },
+        contacts.map { LoanOperationContact(it.id, it.name) },
+    ).map { group ->
         LoanPersonGroup(
-            key = key,
-            contactId = contact?.id,
-            name = name,
-            loans = list.sortedWith(compareBy<LedgerLoanEntity> { it.isClosed() }.thenBy { it.dueDate ?: Long.MAX_VALUE }.thenByDescending { it.startedAt }),
-            openCount = openCount,
-            settledCount = settledCount,
-            netByCurrency = netByCurrency,
+            key = group.key,
+            contactId = group.contactId,
+            name = group.name,
+            loans = group.loans.mapNotNull { loanById[it.id] },
+            openCount = group.openCount,
+            settledCount = group.settledCount,
+            netByCurrency = group.netByCurrency,
         )
-    }.sortedBy { it.name.lowercase() }
+    }
 }
+
+private fun LoanFilter.toSharedLoanFilter(): SharedLoanFilter = when (this) {
+    LoanFilter.ALL -> SharedLoanFilter.ALL
+    LoanFilter.OPEN -> SharedLoanFilter.OPEN
+    LoanFilter.LENT -> SharedLoanFilter.LENT
+    LoanFilter.BORROWED -> SharedLoanFilter.BORROWED
+    LoanFilter.DUE_SOON -> SharedLoanFilter.DUE_SOON
+    LoanFilter.OVERDUE -> SharedLoanFilter.OVERDUE
+    LoanFilter.SETTLED -> SharedLoanFilter.SETTLED
+}
+
+private fun SharedLoanStatus.toAndroidLoanStatus(): LoanStatus = when (this) {
+    SharedLoanStatus.ACTIVE -> LoanStatus.ACTIVE
+    SharedLoanStatus.PARTIALLY_SETTLED -> LoanStatus.PARTIALLY_SETTLED
+    SharedLoanStatus.DUE_SOON -> LoanStatus.DUE_SOON
+    SharedLoanStatus.OVERDUE -> LoanStatus.OVERDUE
+    SharedLoanStatus.SETTLED -> LoanStatus.SETTLED
+    SharedLoanStatus.RESOLVED -> LoanStatus.RESOLVED
+}
+
+private fun sharedLoanDate(date: LocalDate) = SharedCalendarDate(date.year, date.monthValue, date.dayOfMonth)
+
+private fun LedgerLoanEntity.toSharedLoan() = LoanPersonLoan(
+    id = id,
+    personName = personName,
+    currency = currency,
+    isLent = isLent,
+    principalMinor = principalMinor,
+    settledMinor = settledMinor,
+    contactId = contactId,
+    hiddenFromPeople = hiddenFromPeople,
+    dueDateEpochMillis = dueDate,
+    startedAtEpochMillis = startedAt,
+    resolvedAtEpochMillis = resolvedAt,
+)

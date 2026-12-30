@@ -5,6 +5,7 @@ import SQLite3
 import SwiftUI
 import UniformTypeIdentifiers
 import ZIPFoundation
+import LedgerShared
 
 enum ProtectedBackupContentType: String, Codable, Sendable {
     case json
@@ -577,31 +578,28 @@ enum FinanceImportParser {
             throw FinanceImportError.invalidFile("The selected file is empty or is not readable text.")
         }
 
-        let delimiter = detectDelimiter(in: text)
-        let rawRows = parseDelimitedRows(text, delimiter: delimiter)
-        guard let headerRow = rawRows.first?.cells, !headerRow.isEmpty else {
+        let preview = LedgerStatementImport.shared.parseCsv(
+            content: text,
+            defaultCurrency: "USD",
+            defaultIsExpense: true
+        )
+        guard !preview.headers.isEmpty else {
             throw FinanceImportError.invalidFile("No column headers were found in this file.")
         }
-
-        let columns = uniqueHeaders(headerRow)
-        let dataRows = rawRows.dropFirst().filter { row in
-            row.cells.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        }
-        let rows = dataRows.map { row in
-            let padded = row.cells + Array(repeating: "", count: max(0, columns.count - row.cells.count))
+        let columns = uniqueHeaders(preview.headers)
+        let rows = preview.rows.map { row in
+            let padded = row + Array(repeating: "", count: max(0, columns.count - row.count))
             return Array(padded.prefix(columns.count))
         }
-
         guard !rows.isEmpty else {
             throw FinanceImportError.invalidFile("The file has headers but no data rows.")
         }
-
         return ImportedDocument(
             fileName: fileName,
             format: .delimited,
             tables: [ImportedTable(
                 id: "sheet-1", name: "Imported rows", columns: columns, rows: rows,
-                sourceRowNumbers: dataRows.map(\.number)
+                sourceRowNumbers: preview.parsedRows.map { Int($0.rowNumber) }
             )]
         )
     }
@@ -1195,63 +1193,6 @@ enum FinanceImportParser {
 
     private static func quoteIdentifier(_ identifier: String) -> String {
         "\"\(identifier.replacingOccurrences(of: "\"", with: "\"\""))\""
-    }
-
-    private static func parseDelimitedRows(_ text: String, delimiter: Character) -> [(number: Int, cells: [String])] {
-        var rows: [(number: Int, cells: [String])] = []
-        var row: [String] = []
-        var field = ""
-        var inQuotes = false
-        var lineNumber = 1
-        var recordStart = 1
-        var characters = Array(text)
-        characters.append("\n")
-        var index = 0
-
-        while index < characters.count {
-            let character = characters[index]
-            if inQuotes {
-                if character == "\"" {
-                    if index + 1 < characters.count, characters[index + 1] == "\"" {
-                        field.append("\"")
-                        index += 1
-                    } else {
-                        inQuotes = false
-                    }
-                } else {
-                    field.append(character)
-                }
-            } else {
-                switch character {
-                case "\"":
-                    inQuotes = true
-                case delimiter:
-                    row.append(field)
-                    field = ""
-                case _ where character.isNewline:
-                    row.append(field.trimmingCharacters(in: .init(charactersIn: "\r")))
-                    field = ""
-                    if row.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
-                        rows.append((recordStart, row))
-                    }
-                    row = []
-                    recordStart = lineNumber + 1
-                default:
-                    field.append(character)
-                }
-            }
-            if character.isNewline { lineNumber += 1 }
-            index += 1
-        }
-        return rows
-    }
-
-    private static func detectDelimiter(in text: String) -> Character {
-        let sample = text.split(whereSeparator: \Character.isNewline).prefix(10).joined(separator: "\n")
-        let candidates: [Character] = ["\t", ",", ";", "|"]
-        return candidates.max { left, right in
-            sample.filter { $0 == left }.count < sample.filter { $0 == right }.count
-        } ?? ","
     }
 
     private static func uniqueHeaders(_ headers: [String]) -> [String] {

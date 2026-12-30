@@ -1,8 +1,6 @@
 import Combine
 import Foundation
-#if canImport(LedgerShared)
 import LedgerShared
-#endif
 
 @MainActor
 final class LedgerStore: ObservableObject {
@@ -628,19 +626,18 @@ final class LedgerStore: ObservableObject {
             guard scheduledTransaction.isEnabled else { continue }
 
             var dueDate = scheduledTransaction.nextRunDate
-            while scheduledTransaction.isEnabled && dueDate <= now {
+            while LedgerStoreReducers.shared.isScheduleOccurrenceDue(
+                isEnabled: scheduledTransaction.isEnabled,
+                occurrenceEpochSeconds: dueDate.timeIntervalSince1970,
+                nowEpochSeconds: now.timeIntervalSince1970
+            ) {
                 updated.transactions.append(scheduledTransaction.materializedTransaction(on: dueDate))
                 materializedCount += 1
                 changed = true
                 scheduledTransaction.lastRunDate = dueDate
                 scheduledTransaction.lastSkippedDate = nil
 
-                guard scheduledTransaction.frequency != .once else {
-                    scheduledTransaction.isEnabled = false
-                    break
-                }
-
-                guard let nextDate = scheduledTransaction.nextOccurrence(after: dueDate, calendar: calendar) else {
+                guard let nextDate = nextScheduledOccurrence(after: dueDate, schedule: scheduledTransaction, calendar: calendar) else {
                     scheduledTransaction.isEnabled = false
                     break
                 }
@@ -849,8 +846,15 @@ final class LedgerStore: ObservableObject {
     @discardableResult
     func resolveLoans(ids: [UUID]) -> Bool {
         let loanIDs = Set(ids)
-        let activeLoanCount = data.loans.filter { loanIDs.contains($0.id) && !$0.isSettled }.count
-        guard !loanIDs.isEmpty, loanIDs.count == ids.count, activeLoanCount == loanIDs.count else {
+        let selectedLoans = data.loans.filter { loanIDs.contains($0.id) }
+        let canResolve = LedgerStoreReducers.shared.canResolveLoans(
+            principalMinorUnits: selectedLoans.map { KotlinLong(longLong: $0.startingAmount.minorUnits) },
+            settledMinorUnits: selectedLoans.map {
+                KotlinLong(longLong: $0.startingAmount.minorUnits - $0.outstandingAmount.minorUnits)
+            },
+            requestedCount: Int32(ids.count)
+        )
+        guard !loanIDs.isEmpty, loanIDs.count == ids.count, canResolve else {
             lastActionStatus = "One or more loans are no longer outstanding."
             return false
         }
@@ -1057,17 +1061,15 @@ final class LedgerStore: ObservableObject {
         }
 
         var updated = data
-        #if canImport(LedgerShared)
         let principal = loan.startingAmount.minorUnits
-        guard LedgerLoans.shared.settledAfterPayment(
-            principal: principal,
-            settled: principal - loan.outstandingAmount.minorUnits,
-            payment: payment.amount.minorUnits
-        ) != nil else {
+        guard LedgerStoreReducers.shared.canRecordLoanPayment(
+            principalMinorUnits: KotlinLong(longLong: principal),
+            settledMinorUnits: KotlinLong(longLong: principal - loan.outstandingAmount.minorUnits),
+            paymentMinorUnits: KotlinLong(longLong: payment.amount.minorUnits)
+        ) else {
             lastActionStatus = "Enter a payment no greater than the remaining loan balance."
             return false
         }
-        #endif
         updated.loans[index].payments.append(payment)
         updated.transactions.append(transaction)
         guard FinanceDataValidator.validate(updated) == nil else {
@@ -1202,8 +1204,16 @@ final class LedgerStore: ObservableObject {
     @discardableResult
     func addAccount(_ account: Account) -> Bool {
         proAccessRequired = nil
-        guard !account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let accountName = LedgerStoreReducers.shared.normalizeAccountName(name: account.name)
+        guard LedgerStoreReducers.shared.validateAccountName(name: accountName) else {
             lastActionStatus = "Enter an account name"
+            return false
+        }
+        guard LedgerStoreReducers.shared.validateAccountOpeningBalance(
+            accountCurrency: account.currency.rawValue,
+            balanceCurrency: account.openingBalance.currency.rawValue
+        ) else {
+            lastActionStatus = "The opening balance must match the account currency."
             return false
         }
         guard PocketLedgerTierPolicy.canCreateAccount(
@@ -1220,8 +1230,10 @@ final class LedgerStore: ObservableObject {
                 feature: feature
             )
         }
+        var accountToSave = account
+        accountToSave.name = accountName
         var updated = data
-        updated.accounts.append(account)
+        updated.accounts.append(accountToSave)
         return persist(updated, successMessage: "Account added")
     }
 
@@ -1232,8 +1244,16 @@ final class LedgerStore: ObservableObject {
             lastActionStatus = "Account not found"
             return false
         }
-        guard !account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let accountName = LedgerStoreReducers.shared.normalizeAccountName(name: account.name)
+        guard LedgerStoreReducers.shared.validateAccountName(name: accountName) else {
             lastActionStatus = "Enter an account name"
+            return false
+        }
+        guard LedgerStoreReducers.shared.validateAccountOpeningBalance(
+            accountCurrency: account.currency.rawValue,
+            balanceCurrency: account.openingBalance.currency.rawValue
+        ) else {
+            lastActionStatus = "The opening balance must match the account currency."
             return false
         }
         let original = data.accounts[index]
@@ -1264,6 +1284,7 @@ final class LedgerStore: ObservableObject {
             return denyForPro("Free includes up to five active accounts.", feature: .accounts)
         }
         var accountToSave = account
+        accountToSave.name = accountName
         if isManagedLegacyLoanAccount(account.id) {
             guard account.type == .loan,
                   account.currency == original.currency,
@@ -1312,6 +1333,19 @@ final class LedgerStore: ObservableObject {
             )
                 || (transaction.outflows + transaction.inflows).contains { $0.accountID == id }
         }
+        let linkedScheduleCount = data.scheduledTransactions.filter { schedule in
+            (schedule.outflows + schedule.inflows).contains { $0.accountID == id }
+        }.count
+        guard LedgerStoreReducers.shared.canDeleteAccount(
+            accountExists: true,
+            transactionCount: KotlinLong(longLong: Int64(deletedTransactions.count)),
+            scheduleCount: KotlinLong(longLong: Int64(linkedScheduleCount)),
+            loanCount: KotlinLong(longLong: Int64(affectedLoanIDs.count)),
+            confirmRelatedHistoryDeletion: true
+        ) else {
+            lastActionStatus = "Account deletion could not be validated."
+            return false
+        }
         let deletedTransactionIDs = Set(deletedTransactions.map(\.id))
         let retainedTransactions = data.transactions.filter { !deletedTransactionIDs.contains($0.id) }
         let candidateAttachmentIDs = Set(deletedTransactions.flatMap(\.attachmentIDs))
@@ -1356,7 +1390,10 @@ final class LedgerStore: ObservableObject {
             lastActionStatus = "Account not found"
             return false
         }
-        if isManagedLegacyLoanAccount(accountID), !isArchived {
+        guard LedgerStoreReducers.shared.canArchiveAccount(
+            isArchiving: isArchived,
+            isManagedLegacyLoanAccount: isManagedLegacyLoanAccount(accountID)
+        ) else {
             lastActionStatus = "This archived account is retained as the history for managed loans."
             return false
         }
@@ -1456,16 +1493,32 @@ final class LedgerStore: ObservableObject {
 
     @discardableResult
     func addCategory(_ category: LedgerCategory) -> Bool {
-        guard !category.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        var categoryToSave = category
+        categoryToSave.name = LedgerStoreReducers.shared.normalizeCategoryName(name: category.name)
+        guard !categoryToSave.name.isEmpty else {
             lastActionStatus = "Enter a category name"
             return false
         }
-        guard category.parentID == nil || data.categories.contains(where: { $0.id == category.parentID }) else {
+        let categoriesByID = sharedCategoryNodes(data.categories)
+        guard LedgerStoreReducers.shared.validateCategoryParent(
+            categoryId: category.id.uuidString,
+            newParentId: category.parentID?.uuidString,
+            categoriesById: categoriesByID
+        ) else {
             lastActionStatus = "Choose an existing parent category"
             return false
         }
+        guard !LedgerStoreReducers.shared.hasDuplicateCategorySiblingName(
+            categoryId: category.id.uuidString,
+            parentId: category.parentID?.uuidString,
+            name: categoryToSave.name,
+            categories: Array(categoriesByID.values)
+        ) else {
+            lastActionStatus = "A category with this name already exists here"
+            return false
+        }
         var updated = data
-        updated.categories.append(category)
+        updated.categories.append(categoryToSave)
         return persist(updated, successMessage: "Category added")
     }
 
@@ -1475,22 +1528,35 @@ final class LedgerStore: ObservableObject {
             lastActionStatus = "Category not found"
             return false
         }
-        guard !category.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        var categoryToSave = category
+        categoryToSave.name = LedgerStoreReducers.shared.normalizeCategoryName(name: category.name)
+        guard !categoryToSave.name.isEmpty else {
             lastActionStatus = "Enter a category name"
             return false
         }
-        guard category.parentID != category.id,
-              category.parentID == nil || data.categories.contains(where: { $0.id == category.parentID }) else {
-            lastActionStatus = "Choose a valid parent category"
+        let categoriesByID = sharedCategoryNodes(data.categories)
+        guard LedgerStoreReducers.shared.validateCategoryParent(
+            categoryId: category.id.uuidString,
+            newParentId: category.parentID?.uuidString,
+            categoriesById: categoriesByID
+        ) else {
+            let isCycle = category.parentID == category.id ||
+                category.parentID.map { categoriesByID[$0.uuidString] != nil } == true
+            lastActionStatus = isCycle ? "A category cannot be its own ancestor" : "Choose a valid parent category"
             return false
         }
-        guard !wouldCreateCategoryCycle(category) else {
-            lastActionStatus = "A category cannot be its own ancestor"
+        guard !LedgerStoreReducers.shared.hasDuplicateCategorySiblingName(
+            categoryId: category.id.uuidString,
+            parentId: category.parentID?.uuidString,
+            name: categoryToSave.name,
+            categories: Array(categoriesByID.values)
+        ) else {
+            lastActionStatus = "A category with this name already exists here"
             return false
         }
 
         var updated = data
-        updated.categories[index] = category
+        updated.categories[index] = categoryToSave
         return persist(updated, successMessage: "Category updated")
     }
 
@@ -1523,9 +1589,12 @@ final class LedgerStore: ObservableObject {
     @discardableResult
     func upsertBudget(_ budget: LedgerBudget) -> Bool {
         proAccessRequired = nil
-        guard budget.monthlyLimit.minorUnits > 0,
-              data.categories.contains(where: { $0.id == budget.categoryID }),
-              budget.monthlyLimit.currency == budget.currency else {
+        guard LedgerStoreReducers.shared.validateBudgetInput(
+            categoryExists: data.categories.contains(where: { $0.id == budget.categoryID }),
+            limitMinorUnits: KotlinLong(longLong: budget.monthlyLimit.minorUnits),
+            currency: budget.currency.rawValue,
+            limitCurrency: budget.monthlyLimit.currency.rawValue
+        ) else {
             lastActionStatus = "Enter a valid budget"
             return false
         }
@@ -1576,14 +1645,23 @@ final class LedgerStore: ObservableObject {
     func updateBudgetLimit(id: UUID, limit: Money, for date: Date) -> Bool {
         let calendar = Calendar.current
         let month = calendar.dateComponents([.era, .year, .month], from: date)
-        guard let index = data.budgets.firstIndex(where: { $0.id == id }),
-              limit.minorUnits > 0,
-              limit.currency == data.budgets[index].currency,
-              date <= .now,
-              let interval = calendar.dateInterval(of: .month, for: date),
-              let start = data.budgets[index].startedAt ?? ledgerIndex.sortedTransactions.last?.date,
-              start < interval.end,
-              !data.budgetHistory.contains(where: { $0.budgetID == id && $0.month == month }) else {
+        guard let index = data.budgets.firstIndex(where: { $0.id == id }) else {
+            lastActionStatus = "This month's budget limit could not be saved"
+            return false
+        }
+        let budget = data.budgets[index]
+        let interval = calendar.dateInterval(of: .month, for: date)
+        let start = budget.startedAt ?? ledgerIndex.sortedTransactions.last?.date
+        let monthAlreadyArchived = data.budgetHistory.contains { $0.budgetID == id && $0.month == month }
+        guard LedgerStoreReducers.shared.validateBudgetLimitChange(
+            limitMinorUnits: KotlinLong(longLong: limit.minorUnits),
+            budgetCurrency: budget.currency.rawValue,
+            limitCurrency: limit.currency.rawValue,
+            budgetExists: true,
+            dateNotFuture: date <= .now,
+            budgetStartedBeforeMonthEnd: interval.map { interval in start.map { $0 < interval.end } ?? false } ?? false,
+            monthAlreadyArchived: monthAlreadyArchived
+        ) else {
             lastActionStatus = "This month's budget limit could not be saved"
             return false
         }
@@ -1608,30 +1686,23 @@ final class LedgerStore: ObservableObject {
     @discardableResult
     func upsertSavingsGoal(_ goal: SavingsGoal) -> Bool {
         var goal = goal
-        goal.name = goal.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !goal.name.isEmpty,
-              goal.targetAmount.minorUnits > 0,
-              goal.currentAmount.minorUnits >= 0,
-              goal.targetAmount.currency == goal.currentAmount.currency else {
+        goal.name = LedgerStoreReducers.shared.normalizeSavingsGoalName(name: goal.name)
+        let existing = data.savingsGoals.first(where: { $0.id == goal.id })
+        guard LedgerStoreReducers.shared.validateSavingsGoalInput(
+            name: goal.name,
+            targetMinorUnits: KotlinLong(longLong: goal.targetAmount.minorUnits),
+            targetCurrency: goal.targetAmount.currency.rawValue,
+            savedMinorUnits: KotlinLong(longLong: goal.currentAmount.minorUnits),
+            savedCurrency: goal.currentAmount.currency.rawValue,
+            previousSavedMinorUnits: existing.map { KotlinLong(longLong: $0.currentAmount.minorUnits) },
+            previousCurrency: existing?.currentAmount.currency.rawValue
+        ) else {
             lastActionStatus = "Enter a name, a positive target, and a valid saved amount."
             return false
         }
 
         var updated = data
         if let index = updated.savingsGoals.firstIndex(where: { $0.id == goal.id }) {
-            #if canImport(LedgerShared)
-            let previous = updated.savingsGoals[index].currentAmount
-            if previous.currency == goal.currentAmount.currency, previous != goal.currentAmount,
-               previous.minorUnits >= 0 {
-                guard let saved = LedgerSavings.shared.balanceAfterChange(
-                    saved: previous.minorUnits,
-                    change: goal.currentAmount.minorUnits - previous.minorUnits
-                ), saved.int64Value == goal.currentAmount.minorUnits else {
-                    lastActionStatus = "Enter a valid savings goal amount."
-                    return false
-                }
-            }
-            #endif
             updated.savingsGoals[index] = goal
         } else {
             updated.savingsGoals.append(goal)
@@ -1736,21 +1807,26 @@ final class LedgerStore: ObservableObject {
 
     @discardableResult
     func upsertExchangeRate(_ exchangeRate: ExchangeRate) -> Bool {
-        guard exchangeRate.baseCurrency != exchangeRate.quoteCurrency,
-              exchangeRate.quoteUnitsPerBaseUnit > 0 else {
+        let rateText = LedgerStoreReducers.shared.normalizeExchangeRateText(
+            rateText: NSDecimalNumber(decimal: exchangeRate.quoteUnitsPerBaseUnit).stringValue
+        )
+        guard LedgerStoreReducers.shared.validateExchangeRate(
+            baseCurrency: exchangeRate.baseCurrency.rawValue,
+            quoteCurrency: exchangeRate.quoteCurrency.rawValue,
+            rateText: rateText
+        ) else {
             lastActionStatus = "Enter a positive rate between two different currencies"
             return false
         }
 
         var updated = data
         updated.exchangeRates.removeAll {
-            Set([
-                $0.baseCurrency,
-                $0.quoteCurrency
-            ]) == Set([
-                exchangeRate.baseCurrency,
-                exchangeRate.quoteCurrency
-            ])
+            LedgerStoreReducers.shared.isSameExchangeRatePair(
+                firstBaseCurrency: $0.baseCurrency.rawValue,
+                firstQuoteCurrency: $0.quoteCurrency.rawValue,
+                secondBaseCurrency: exchangeRate.baseCurrency.rawValue,
+                secondQuoteCurrency: exchangeRate.quoteCurrency.rawValue
+            )
         }
         updated.exchangeRates.append(exchangeRate)
         return persist(updated, successMessage: "Exchange rate saved")
@@ -2344,15 +2420,55 @@ final class LedgerStore: ObservableObject {
         return false
     }
 
-    private func wouldCreateCategoryCycle(_ category: LedgerCategory) -> Bool {
-        var currentID = category.parentID
-        var visited: Set<UUID> = [category.id]
+    private func sharedCategoryNodes(_ categories: [LedgerCategory]) -> [String: CategoryNode] {
+        Dictionary(uniqueKeysWithValues: categories.map { category in
+            (category.id.uuidString, CategoryNode(
+                id: category.id.uuidString,
+                name: category.name,
+                parentId: category.parentID?.uuidString,
+                includeInTotals: category.includeInTotals,
+                isArchived: category.isArchived
+            ))
+        })
+    }
 
-        while let id = currentID {
-            guard visited.insert(id).inserted else { return true }
-            currentID = data.categories.first(where: { $0.id == id })?.parentID
+    private func sharedRecurrenceFrequency(_ frequency: ScheduleFrequency) -> RecurrenceFrequency {
+        switch frequency {
+        case .once: .once
+        case .daily: .daily
+        case .weekly: .weekly
+        case .monthly: .monthly
+        case .yearly: .yearly
         }
-        return false
+    }
+
+    private func nextScheduledOccurrence(
+        after date: Date,
+        schedule: ScheduledTransaction,
+        calendar: Calendar
+    ) -> Date? {
+        guard calendar.identifier == .gregorian, calendar.component(.year, from: date) >= 1583 else {
+            return schedule.nextOccurrence(after: date, calendar: calendar)
+        }
+        let start = CalendarDate(
+            year: Int32(calendar.component(.year, from: date)),
+            month: Int32(calendar.component(.month, from: date)),
+            day: Int32(calendar.component(.day, from: date))
+        )
+        let frequency = sharedRecurrenceFrequency(schedule.frequency)
+        let monthlyRule: MonthlyRecurrenceRule = schedule.monthlyRule == .lastDayOfMonth ? .lastDayOfMonth : .dayOfMonth
+        guard let next = LedgerStoreReducers.shared.nextScheduleOccurrence(
+            after: start,
+            frequency: frequency,
+            monthlyDay: Int32(schedule.recurrenceDay),
+            monthlyRule: monthlyRule
+        ) else { return nil }
+        var components = calendar.dateComponents([.hour, .minute, .second, .nanosecond], from: date)
+        components.year = Int(next.year)
+        components.month = Int(next.month)
+        components.day = Int(next.day)
+        guard let nextDate = calendar.date(from: components), nextDate > date else { return nil }
+        return nextDate
     }
 
     func transactionSummary(

@@ -2,6 +2,7 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+import LedgerShared
 
 /// Quote requests contain the metal symbol and USD denomination; network metadata such as IP is also exposed to the provider.
 /// Ledger holdings and account data stay on device.
@@ -36,7 +37,10 @@ actor MetalPriceService {
         force: Bool = false,
         now: Date = .now
     ) async throws -> MetalQuote {
-        let symbol = metal.apiSymbol
+        guard let symbol = LedgerMetalQuotes.shared.symbolForMetal(metal: metal.rawValue),
+              let endpoint = LedgerMetalQuotes.shared.endpointUrl(metal: metal.rawValue) else {
+            throw QuoteError.invalidQuote
+        }
         let savedQuotes: [MetalQuote] = [quotes[symbol], cached].compactMap { $0 }
         let usableQuotes = savedQuotes.filter { quote in
             guard quote.metal == metal, !quote.usdPricePerTroyOunce.isNaN,
@@ -56,7 +60,8 @@ actor MetalPriceService {
 
         let session = session
         let task = Task<MetalQuote, Error> {
-            var request = URLRequest(url: URL(string: "https://api.gold-api.com/price/\(symbol)/USD")!)
+            guard let url = URL(string: endpoint) else { throw QuoteError.invalidResponse }
+            var request = URLRequest(url: url)
             request.timeoutInterval = 15
             request.cachePolicy = .reloadIgnoringLocalCacheData
             let (data, response) = try await session.data(for: request)
@@ -81,28 +86,55 @@ actor MetalPriceService {
         guard (200..<300).contains(response.statusCode) else {
             throw QuoteError.serverStatus(response.statusCode)
         }
-        struct Payload: Decodable {
-            let currency: String
-            let symbol: String
-            let price: Decimal
-            let updatedAt: String
-        }
-        guard let payload = try? JSONDecoder().decode(Payload.self, from: data),
-              payload.currency == "USD", payload.symbol == metal.apiSymbol,
-              !payload.price.isNaN, payload.price > 0, payload.price < 1_000_000 else {
+        guard let payload = Self.quotePayload(data: data, metal: metal),
+              let marketDate = Self.marketDate(payload.updatedAt, now: now) else {
             throw QuoteError.invalidQuote
         }
+        return MetalQuote(
+            metal: metal,
+            usdPricePerTroyOunce: payload.price,
+            marketDate: marketDate,
+            fetchedAt: now,
+            nextRefreshAt: now.addingTimeInterval(Self.minimumRefreshInterval(response))
+        )
+    }
+
+    private struct ParsedQuotePayload {
+        let price: Decimal
+        let updatedAt: String
+    }
+
+    nonisolated private static func quotePayload(data: Data, metal: PreciousMetal) -> ParsedQuotePayload? {
+        guard let expectedSymbol = LedgerMetalQuotes.shared.symbolForMetal(metal: metal.rawValue) else { return nil }
+        guard let json = String(data: data, encoding: .utf8),
+              let payload = LedgerMetalQuotes.shared.parseResponse(json: json, expectedSymbol: expectedSymbol),
+              payload.currency == "USD", payload.symbol == expectedSymbol,
+              let updatedAt = payload.updatedAt ?? payload.timestamp,
+              let price = Decimal(string: payload.usdPricePerTroyOunceText, locale: Locale(identifier: "en_US_POSIX")),
+              !price.isNaN, price > 0, price < 1_000_000 else { return nil }
+        return ParsedQuotePayload(price: price, updatedAt: updatedAt)
+    }
+
+    nonisolated private static func marketDate(_ raw: String, now: Date) -> Date? {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        var marketDate = formatter.date(from: payload.updatedAt)
+        var marketDate = formatter.date(from: raw)
         if marketDate == nil {
             formatter.formatOptions = [.withInternetDateTime]
-            marketDate = formatter.date(from: payload.updatedAt)
+            marketDate = formatter.date(from: raw)
         }
         guard let marketDate, marketDate <= now.addingTimeInterval(300),
               marketDate.timeIntervalSince1970 > 0 else {
-            throw QuoteError.invalidQuote
+            if let timestamp = Double(raw), timestamp.isFinite {
+                let date = Date(timeIntervalSince1970: timestamp)
+                return date <= now.addingTimeInterval(300) && date.timeIntervalSince1970 > 0 ? date : nil
+            }
+            return nil
         }
+        return marketDate
+    }
+
+    nonisolated private static func minimumRefreshInterval(_ response: HTTPURLResponse) -> TimeInterval {
         let cacheSeconds = response.value(forHTTPHeaderField: "Cache-Control")?
             .split(separator: ",")
             .compactMap { directive -> TimeInterval? in
@@ -110,14 +142,6 @@ actor MetalPriceService {
                 guard parts.count == 2, parts[0].lowercased() == "max-age" else { return nil }
                 return TimeInterval(parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "\" ")))
             }.first
-        let minimumRefreshInterval = max(30, cacheSeconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? 30)
-        // Gold API's XAU/XAG USD spot quote is interpreted as USD per troy ounce.
-        return MetalQuote(
-            metal: metal,
-            usdPricePerTroyOunce: payload.price,
-            marketDate: marketDate,
-            fetchedAt: now,
-            nextRefreshAt: now.addingTimeInterval(minimumRefreshInterval)
-        )
+        return max(30, cacheSeconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? 30)
     }
 }

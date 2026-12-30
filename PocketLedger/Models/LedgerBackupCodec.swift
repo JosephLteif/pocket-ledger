@@ -1,7 +1,5 @@
 import Foundation
-#if canImport(LedgerShared)
 import LedgerShared
-#endif
 
 struct PocketLedgerBackup: Codable {
     static let format = "pocket-ledger-backup"
@@ -54,14 +52,29 @@ enum LedgerBackupCodec {
         var errorDescription: String? { message }
     }
 
-    #if canImport(LedgerShared)
-    private static func validateSharedSchema(_ data: Data, version: Int) throws {
-        let inspection = LedgerBackupSchema.shared.inspectPayloadJson(json: String(decoding: data, as: UTF8.self))
-        guard inspection.error == nil, inspection.payloadVersion?.intValue == version else {
+    private static func validateBackupEnvelope(_ data: Data, format: String, version: Int) throws {
+        guard LedgerShared.LedgerBackupCodec.shared.validateBackupEnvelope(
+            format: format,
+            version: Int32(version),
+            payloadJson: String(decoding: data, as: UTF8.self)
+        ) else {
             throw BackupError(message: "This Pocket Ledger backup version is not supported.")
         }
     }
-    #endif
+
+    private static func validateBundleEnvelope(_ data: Data, backup: PocketLedgerBackupBundle) throws {
+        let attachmentIDs = backup.attachments.map { $0.id.uuidString }
+        let referencedAttachmentIDs = backup.data.attachments.map { $0.id.uuidString }
+        guard LedgerShared.LedgerBackupCodec.shared.validateBundleEnvelope(
+            format: backup.format,
+            version: Int32(backup.version),
+            payloadJson: String(decoding: data, as: UTF8.self),
+            attachmentIds: attachmentIDs,
+            referencedAttachmentIds: referencedAttachmentIDs
+        ) else {
+            throw BackupError(message: "This backup contains unsupported or unrecognized receipt files.")
+        }
+    }
 
     static func encode(_ data: FinanceData) throws -> Data {
         let encoder = JSONEncoder()
@@ -74,13 +87,7 @@ enum LedgerBackupCodec {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let backup = try decoder.decode(PocketLedgerBackup.self, from: data)
-        guard backup.format == PocketLedgerBackup.format,
-              (1...PocketLedgerBackup.currentVersion).contains(backup.version) else {
-            throw BackupError(message: "This Pocket Ledger backup version is not supported.")
-        }
-        #if canImport(LedgerShared)
-        try validateSharedSchema(data, version: backup.version)
-        #endif
+        try validateBackupEnvelope(data, format: backup.format, version: backup.version)
         return backup
     }
 
@@ -97,18 +104,7 @@ enum LedgerBackupCodec {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let backup = try decoder.decode(PocketLedgerBackupBundle.self, from: data)
-        let receiptIDs = Set(backup.attachments.map(\.id))
-        guard receiptIDs.count == backup.attachments.count,
-              receiptIDs.isSubset(of: Set(backup.data.attachments.map(\.id))) else {
-            throw BackupError(message: "This backup contains duplicate or unrecognized receipt files.")
-        }
-        guard backup.format == PocketLedgerBackupBundle.format,
-              (1...PocketLedgerBackupBundle.currentVersion).contains(backup.version) else {
-            throw BackupError(message: "This Pocket Ledger backup bundle version is not supported.")
-        }
-        #if canImport(LedgerShared)
-        try validateSharedSchema(data, version: backup.version)
-        #endif
+        try validateBundleEnvelope(data, backup: backup)
         return backup
     }
 }

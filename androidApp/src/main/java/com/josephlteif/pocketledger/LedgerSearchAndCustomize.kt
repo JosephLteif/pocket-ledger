@@ -1,5 +1,7 @@
 package com.josephlteif.pocketledger
 
+import com.josephlteif.pocketledger.shared.LedgerSearch
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -236,7 +238,7 @@ fun filterLedgerEntries(
     categoryNamesById: Map<String, String>,
     receiptEntryIds: Set<String> = emptySet(),
 ): List<LedgerEntry> {
-    val needle = state.query.trim().lowercase()
+    val needle = state.query.trim()
     val bounds = if (state.period == TxPeriodPreset.CUSTOM) {
         val start = state.customStartMillis
         val end = state.customEndMillis?.let { it + 86_400_000L }
@@ -315,13 +317,12 @@ private fun matchesEntryQuery(
     accountsById: Map<String, LedgerAccount>,
     categoryNamesById: Map<String, String>,
 ): Boolean {
-    if (needle.isEmpty()) return true
     val account = accountsById[entry.accountId]
     val categoryName = entry.categoryId?.let { categoryNamesById[it] }
-    return entry.note.lowercase().contains(needle) ||
-        account?.name?.lowercase()?.contains(needle) == true ||
-        account?.currency?.lowercase()?.contains(needle) == true ||
-        categoryName?.lowercase()?.contains(needle) == true
+    return LedgerSearch.matches(
+        needle,
+        listOf(entry.note, account?.name.orEmpty(), account?.currency.orEmpty(), categoryName.orEmpty()),
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -584,34 +585,31 @@ fun GlobalSearchTab(
         prefs.edit().putString("saved_searches_v1", list.joinToString("\n")).apply()
     }
     var query by rememberSaveable { mutableStateOf("") }
-    val needle = query.trim().lowercase()
+    val needle = query.trim()
+    val hasQuery = LedgerSearch.tokens(needle).isNotEmpty()
     val accountsById = remember(snapshot.accounts) { snapshot.accounts.associateBy { it.id } }
     val categoryNamesById = remember(snapshot.categories) { snapshot.categories.associate { it.id to it.name } }
 
     val matchedAccounts = remember(snapshot.accounts, needle) {
-        if (needle.isEmpty()) emptyList()
+        if (!hasQuery) emptyList()
         else snapshot.accounts.filter {
-            it.name.lowercase().contains(needle) ||
-                it.currency.lowercase().contains(needle) ||
-                accountTypeLabel(it.type).lowercase().contains(needle)
+            LedgerSearch.matches(needle, listOf(it.name, it.currency, accountTypeLabel(it.type)))
         }
     }
     val matchedEntries = remember(snapshot.entries, needle, accountsById, categoryNamesById) {
-        if (needle.isEmpty()) emptyList()
+        if (!hasQuery) emptyList()
         else snapshot.entries.filter { matchesEntryQuery(it, needle, accountsById, categoryNamesById) }
     }
     val matchedLoans = remember(snapshot.loans, needle) {
-        if (needle.isEmpty()) emptyList()
+        if (!hasQuery) emptyList()
         else snapshot.loans.filter {
             val direction = if (it.isLent) "lent" else "borrowed"
-            it.personName.lowercase().contains(needle) ||
-                it.currency.lowercase().contains(needle) ||
-                direction.contains(needle)
+            LedgerSearch.matches(needle, listOf(it.personName, it.currency, direction))
         }
     }
     val matchedCategories = remember(snapshot.categories, needle) {
-        if (needle.isEmpty()) emptyList()
-        else snapshot.categories.filter { it.name.lowercase().contains(needle) }
+        if (!hasQuery) emptyList()
+        else snapshot.categories.filter { LedgerSearch.matches(needle, listOf(it.name)) }
     }
 
     Column(
@@ -619,7 +617,7 @@ fun GlobalSearchTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         GlobalSearchField(query = query, onQueryChange = { query = it })
-        if (needle.isNotEmpty() && savedSearches.none { it.equals(query.trim(), ignoreCase = true) }) {
+        if (hasQuery && savedSearches.none { it.equals(query.trim(), ignoreCase = true) }) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = {
                     val trimmed = query.trim()
@@ -650,7 +648,7 @@ fun GlobalSearchTab(
                 }
             }
         }
-        if (needle.isEmpty()) {
+        if (!hasQuery) {
             SearchPromptCard()
         } else if (
             matchedAccounts.isEmpty() &&

@@ -1,4 +1,5 @@
 import Foundation
+import LedgerShared
 
 struct CategoryPickerSection: Identifiable {
     struct Entry: Identifiable {
@@ -19,32 +20,23 @@ struct CategoryPickerSection: Identifiable {
     var id: UUID { entries[0].category.id }
 
     static func make(from categories: [LedgerCategory]) -> [CategoryPickerSection] {
-        var uniqueCategories: [LedgerCategory] = []
-        var seenIDs: Set<UUID> = []
-        for category in categories where seenIDs.insert(category.id).inserted {
-            uniqueCategories.append(category)
-        }
-
-        let categoriesByID = Dictionary(uniqueKeysWithValues: uniqueCategories.map { ($0.id, $0) })
-        let childrenByParentID = Dictionary(grouping: uniqueCategories) { $0.parentID }
-        let roots = uniqueCategories.filter { category in
-            guard let parentID = category.parentID else { return true }
-            return categoriesByID[parentID] == nil
-        }
-
-        return sorted(roots).map { root in
-            var entries: [Entry] = []
-            var visited: Set<UUID> = []
-
-            append(
-                root,
-                depth: 0,
-                childrenByParentID: childrenByParentID,
-                entries: &entries,
-                visited: &visited
+        let sharedCategories = categories.map { category in
+            LedgerShared.CategoryNode(
+                id: category.id.uuidString,
+                name: category.displayName,
+                parentId: category.parentID?.uuidString,
+                includeInTotals: category.includeInTotals,
+                isArchived: category.isArchived
             )
-
-            return CategoryPickerSection(title: root.displayName, entries: entries)
+        }
+        let categoriesByID = Dictionary(categories.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return LedgerPresentation.shared.buildCategoryPickerSections(categories: sharedCategories).compactMap { section in
+            let entries = section.entries.compactMap { item -> Entry? in
+                guard let id = UUID(uuidString: item.categoryId), let category = categoriesByID[id] else { return nil }
+                return Entry(category: category, depth: Int(item.depth))
+            }
+            guard !entries.isEmpty else { return nil }
+            return CategoryPickerSection(title: section.title, entries: entries)
         }
     }
 
@@ -52,47 +44,26 @@ struct CategoryPickerSection: Identifiable {
         for category: LedgerCategory,
         categoriesByID: [UUID: LedgerCategory]
     ) -> String? {
-        var parentID = category.parentID
-        var visited: Set<UUID> = [category.id]
-        var ancestors: [String] = []
-
-        while let id = parentID,
-              visited.insert(id).inserted,
-              let parent = categoriesByID[id] {
-            ancestors.append(parent.displayName)
-            parentID = parent.parentID
-        }
-
-        return ancestors.isEmpty ? nil : ancestors.reversed().joined(separator: " › ")
+        var sharedCategoriesByID = Dictionary(uniqueKeysWithValues: categoriesByID.values.map { item in
+            (item.id.uuidString, LedgerShared.CategoryNode(
+                id: item.id.uuidString,
+                name: item.displayName,
+                parentId: item.parentID?.uuidString,
+                includeInTotals: item.includeInTotals,
+                isArchived: item.isArchived
+            ))
+        })
+        sharedCategoriesByID[category.id.uuidString] = LedgerShared.CategoryNode(
+            id: category.id.uuidString,
+            name: category.displayName,
+            parentId: category.parentID?.uuidString,
+            includeInTotals: category.includeInTotals,
+            isArchived: category.isArchived
+        )
+        return LedgerPresentation.shared.categoryBreadcrumb(
+            categoryId: category.id.uuidString,
+            categoriesById: sharedCategoriesByID
+        )
     }
 
-    private static func append(
-        _ category: LedgerCategory,
-        depth: Int,
-        childrenByParentID: [UUID?: [LedgerCategory]],
-        entries: inout [Entry],
-        visited: inout Set<UUID>
-    ) {
-        guard visited.insert(category.id).inserted else { return }
-        entries.append(Entry(category: category, depth: depth))
-
-        for child in sorted(childrenByParentID[category.id] ?? []) {
-            append(
-                child,
-                depth: depth + 1,
-                childrenByParentID: childrenByParentID,
-                entries: &entries,
-                visited: &visited
-            )
-        }
-    }
-
-    private static func sorted(_ categories: [LedgerCategory]) -> [LedgerCategory] {
-        categories.sorted {
-            let comparison = $0.displayName.localizedCaseInsensitiveCompare($1.displayName)
-            return comparison == .orderedSame
-                ? $0.id.uuidString < $1.id.uuidString
-                : comparison == .orderedAscending
-        }
-    }
 }

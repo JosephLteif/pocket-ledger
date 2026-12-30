@@ -65,10 +65,18 @@ Before enabling a production version increase, provide checkpoint retention and 
 - [x] Add reminder notifications (`WorkManager`) and biometric lock on top of the Android Keystore HMAC-SHA256 PIN lock with rate limiting, automatic `onStop` relock, and `FLAG_SECURE`.
 - [ ] Test versioned iOS backup import with receipts on a clean device against a real iOS export and compare IDs, balances, histories and receipt bytes. Treat importing as a one-time copy. (Synthetic Swift↔Android bundle round-trips pass on Linux Swift and Android 15 emulator.)
 
-## Phase 5 — Retire duplicate logic
+## Phase 5 — Retire duplicate logic (Option A: Native SwiftUI + Compose, Shared KMP Engine)
 
-- [x] Switch iOS Release & Debug builds (`#if canImport(LedgerShared)`) to execute `LedgerShared` authoritatively across money parsing/recast, currency conversion, account balances, totals, categories, budgets, loans, schedules, cash-flow summaries, savings, and backup schema validation (retaining Swift `#else` fallback only for non-iOS SwiftPM host tests).
+- [x] Switch iOS Release & Debug builds (`#if canImport(LedgerShared)`) to execute `LedgerShared` authoritatively across money parsing/recast, currency conversion, account balances, totals, categories, budgets, loans, schedules, cash-flow summaries, savings, and backup schema validation. Keep SwiftData, app state, and iOS integrations native.
+- [x] Consolidate bill/receipt parsing (`LedgerBillParser`) into `shared/` and wire both Android (`LedgerBillParser.kt`) and iOS (`BillScannerParser.swift`) to it.
+- [x] Consolidate remaining pure duplicated engines into `shared/`: `AssetTracking` (+ trades & metal price parsing), full `FinanceValidation`, and CSV/XLSX `StatementImport`.
+- [x] Consolidate backup envelope/integrity (`LedgerBackupCodec`), remaining analytics & snapshots (`LedgerAnalyticsEngine`, `LedgerSnapshotsEngine`, `LedgerPresentation`, `LedgerSearch`), and intent query logic (`LedgerIntentQueries`) into `shared/`.
+- [x] Extract pure store mutation rules & loan operations (`LedgerStoreReducers`, `LedgerLoanOperations`) into `shared/` and delegate iOS `LedgerStore.swift` / `LoanContactDataOperation.swift` and Android `LedgerLoanLogic.kt` to them.
+- [x] Move iOS-only tests (`LedgerMigrationCheckpointTests`, `DashboardPreferencesTests`) to `PocketLedgerTests/iOS`, remove the SwiftPM host test target and duplicate Swift logic tests, and retire `Package.swift`.
+- [x] Remove the remaining Swift `#if canImport(LedgerShared) ... #else` fallback implementations from iOS source files.
 - [ ] Evaluate web separately with a read-only report prototype. Decide on optional synchronization, encryption and conflict resolution before sharing live data across devices.
+
+Option A consolidates money, balances, totals, conversion, categories, budgets, loans, loan operations, schedules, savings, cash-flow summaries, backup schema & envelope validation, bill parsing, asset valuation, metal quote parsing, finance validation, statement import, analytics, search, category picker/filtering, dashboard/metrics snapshots, intent queries, and store mutation rules in `shared/` (161 KMP JVM tests passing). SwiftPM and its duplicate host logic tests are retired; iOS UI, SwiftData storage, and Apple platform integrations remain native.
 
 ## Sandbox upgrade rehearsal
 

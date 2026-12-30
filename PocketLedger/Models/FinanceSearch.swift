@@ -1,4 +1,5 @@
 import Foundation
+import LedgerShared
 
 enum FinanceSearch {
     static func matches(_ account: Account, query: String, balance: Money?) -> Bool {
@@ -9,11 +10,12 @@ enum FinanceSearch {
             balance?.formatted ?? "",
             account.isArchived ? "Archived" : "Active"
         ].joined(separator: " ")
-        return searchable.localizedCaseInsensitiveContains(query)
+        return LedgerSearch.shared.matches(query: query, fields: [searchable])
     }
 
     static func matches(_ category: LedgerCategory, query: String, index: LedgerIndex) -> Bool {
-        index.categoryPath(for: category.id).localizedCaseInsensitiveContains(query)
+        let searchable = index.categoryPath(for: category.id)
+        return LedgerSearch.shared.matches(query: query, fields: [searchable])
     }
 
     static func matches(
@@ -22,8 +24,8 @@ enum FinanceSearch {
         index: LedgerIndex,
         includeAmounts: Bool = true
     ) -> Bool {
-        searchableText(for: transaction, index: index, includeAmounts: includeAmounts)
-            .localizedCaseInsensitiveContains(query)
+        let searchable = searchableText(for: transaction, index: index, includeAmounts: includeAmounts)
+        return LedgerSearch.shared.matches(query: query, fields: [searchable])
     }
 
     static func searchableText(

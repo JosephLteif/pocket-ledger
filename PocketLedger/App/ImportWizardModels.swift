@@ -1,4 +1,21 @@
 import Foundation
+import LedgerShared
+
+private func suggestedImportMapping(columns: [String]) -> [ImportField: String?] {
+    var mapping = FinanceImportParser.suggestedMapping(columns: columns)
+    let inferred = LedgerStatementImport.shared.inferColumnHeaders(headers: columns)
+    let sharedColumns: [(ImportField, String?)] = [
+        (.date, inferred.date), (.kind, inferred.type),
+        (.amount, inferred.amount ?? inferred.debit ?? inferred.credit),
+        (.currency, inferred.currency), (.account, inferred.account),
+        (.category, inferred.category), (.note, inferred.note)
+    ]
+    for (field, column) in sharedColumns {
+        guard let column, columns.contains(column) else { continue }
+        mapping[field] = column
+    }
+    return mapping
+}
 
 struct ImportPreparationInputs: Equatable {
     let draftID: UUID
@@ -404,7 +421,7 @@ struct ImportDraft {
         selectedTableID = table.id
         mapping = ImportRuleStore.applying(
             remembered: rememberedRules,
-            to: FinanceImportParser.suggestedMapping(columns: table.columns),
+            to: suggestedImportMapping(columns: table.columns),
             columns: table.columns
         )
         defaultAccountID = existing.accounts.first(where: { !$0.isArchived })?.id
@@ -475,7 +492,7 @@ struct ImportDraft {
         let table = document.tables.first(where: { $0.id == tableID }) ?? selectedTable
         mapping = ImportRuleStore.applying(
             remembered: rememberedRules,
-            to: FinanceImportParser.suggestedMapping(columns: table.columns),
+            to: suggestedImportMapping(columns: table.columns),
             columns: table.columns
         )
     }

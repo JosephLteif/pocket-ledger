@@ -1,15 +1,14 @@
 package com.josephlteif.pocketledger
 
-import com.josephlteif.pocketledger.shared.LedgerMoney
+import com.josephlteif.pocketledger.shared.LedgerStatementImport as SharedStatementImport
+import com.josephlteif.pocketledger.shared.ParsedStatementRow
+import com.josephlteif.pocketledger.shared.StatementColumnMapping
 import java.io.ByteArrayInputStream
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
-import kotlin.math.abs
 import org.w3c.dom.Element
 
 enum class ImportColumnField(val label: String) {
@@ -60,22 +59,10 @@ data class StatementImportPreview(
 
 object LedgerStatementImport {
     private val supportedCurrencies = setOf("USD", "LBP", "EUR")
-    private val dateFormats = listOf(
-        DateTimeFormatter.ISO_LOCAL_DATE,
-        DateTimeFormatter.ofPattern("yyyy/M/d"),
-        DateTimeFormatter.ofPattern("M/d/yyyy"),
-        DateTimeFormatter.ofPattern("d/M/yyyy"),
-        DateTimeFormatter.ofPattern("d-M-yyyy"),
-        DateTimeFormatter.ofPattern("M-d-yyyy"),
-    )
 
     fun parseCsv(content: String, tableName: String = "CSV"): ParsedSpreadsheetTable {
-        val cleaned = content.removePrefix("\uFEFF")
-        val records = parseCsvRecords(cleaned).filter { row -> row.any { it.isNotBlank() } }
-        if (records.isEmpty()) return ParsedSpreadsheetTable(tableName, emptyList(), emptyList())
-        val headers = records.first().mapIndexed { idx, cell -> cell.trim().ifEmpty { "Column ${idx + 1}" } }
-        val rows = records.drop(1).map { normalizeRowWidth(it, headers.size) }
-        return ParsedSpreadsheetTable(tableName, headers, rows)
+        val preview = SharedStatementImport.parseCsv(content)
+        return ParsedSpreadsheetTable(tableName, preview.headers, preview.rows)
     }
 
     fun parseXlsx(bytes: ByteArray): List<ParsedSpreadsheetTable> {
@@ -94,15 +81,15 @@ object LedgerStatementImport {
     }
 
     fun guessMapping(headers: List<String>): Map<ImportColumnField, Int?> {
-        val normalized = headers.map { it.trim().lowercase(Locale.ROOT) }
+        val shared = SharedStatementImport.inferColumns(headers)
         return mapOf(
-            ImportColumnField.DATE to findHeader(normalized, listOf("date", "day", "time", "posted", "created")),
-            ImportColumnField.AMOUNT to findHeader(normalized, listOf("amount", "total", "value", "sum", "price", "debit", "credit")),
-            ImportColumnField.NOTE to findHeader(normalized, listOf("note", "description", "memo", "merchant", "payee", "title", "details")),
-            ImportColumnField.TYPE to findHeader(normalized, listOf("type", "kind", "direction", "flow")),
-            ImportColumnField.CATEGORY to findHeader(normalized, listOf("category", "group", "tag")),
-            ImportColumnField.ACCOUNT to findHeader(normalized, listOf("account", "wallet", "card", "source")),
-            ImportColumnField.CURRENCY to findHeader(normalized, listOf("currency", "ccy", "curr")),
+            ImportColumnField.DATE to shared.dateIndex,
+            ImportColumnField.AMOUNT to (shared.amountIndex ?: shared.debitIndex ?: shared.creditIndex),
+            ImportColumnField.NOTE to shared.descriptionIndex,
+            ImportColumnField.TYPE to shared.typeIndex,
+            ImportColumnField.CATEGORY to shared.categoryIndex,
+            ImportColumnField.ACCOUNT to shared.accountIndex,
+            ImportColumnField.CURRENCY to shared.currencyIndex,
         )
     }
 
@@ -118,9 +105,26 @@ object LedgerStatementImport {
         val skipped = mutableListOf<PreparedImportRow>()
         val existingCatNames = existingCategories.map { it.name.trim().lowercase(Locale.ROOT) }.toSet()
         val missingCats = linkedSetOf<String>()
+        val inferred = SharedStatementImport.inferColumns(table.headers)
+        val mapping = StatementColumnMapping(
+            dateIndex = options.mapping[ImportColumnField.DATE],
+            descriptionIndex = options.mapping[ImportColumnField.NOTE],
+            amountIndex = options.mapping[ImportColumnField.AMOUNT],
+            debitIndex = inferred.debitIndex,
+            creditIndex = inferred.creditIndex,
+            currencyIndex = options.mapping[ImportColumnField.CURRENCY],
+            categoryIndex = options.mapping[ImportColumnField.CATEGORY],
+            typeIndex = options.mapping[ImportColumnField.TYPE],
+            accountIndex = options.mapping[ImportColumnField.ACCOUNT],
+        )
+        val parsedRows = SharedStatementImport.parseRows(
+            table.rows, mapping, options.defaultCurrency, options.defaultIsExpense,
+        ).associateBy { it.rowNumber }
 
         table.rows.forEachIndexed { index, row ->
-            val prepared = prepareRow(index + 2, row, options, existingAccounts, existingEntries)
+            val rowNumber = index + 2
+            val parsed = parsedRows[rowNumber] ?: return@forEachIndexed
+            val prepared = prepareRow(rowNumber, row, parsed, options, existingAccounts, existingEntries)
             when {
                 prepared.error != null -> skipped += prepared
                 prepared.isDuplicate && options.skipDuplicates -> duplicates += prepared
@@ -137,40 +141,36 @@ object LedgerStatementImport {
     private fun prepareRow(
         rowNumber: Int,
         row: List<String>,
+        parsed: ParsedStatementRow,
         options: StatementImportOptions,
         existingAccounts: List<LedgerAccount>,
         existingEntries: List<LedgerEntry>,
     ): PreparedImportRow {
-        val rawAmount = cell(row, options.mapping[ImportColumnField.AMOUNT])
-        val rawDate = cell(row, options.mapping[ImportColumnField.DATE])
         val rawNote = cell(row, options.mapping[ImportColumnField.NOTE])
-        val rawType = cell(row, options.mapping[ImportColumnField.TYPE])
         val rawCategory = cell(row, options.mapping[ImportColumnField.CATEGORY]).ifBlank { null }
         val rawAccount = cell(row, options.mapping[ImportColumnField.ACCOUNT])
-        val rawCurrency = cell(row, options.mapping[ImportColumnField.CURRENCY]).uppercase(Locale.ROOT)
-
         val account = resolveAccount(rawAccount, options.defaultAccountId, existingAccounts)
             ?: return skippedRow(rowNumber, "No target account selected.")
-        val currency = rawCurrency.takeIf { it in supportedCurrencies } ?: account.currency.ifBlank { options.defaultCurrency }
-        val parsedAmount = parseSignedMinor(rawAmount, currency)
-            ?: return skippedRow(rowNumber, "Invalid amount: '$rawAmount'.")
-        if (parsedAmount == 0L) return skippedRow(rowNumber, "Amount must be non-zero.")
-        val isExpense = resolveIsExpense(rawType, parsedAmount, options.defaultIsExpense)
-        val createdAtMillis = parseDateMillis(rawDate)
+        parsed.error?.let { return skippedRow(rowNumber, it) }
+        val currency = parsed.currency.takeIf { it in supportedCurrencies } ?: account.currency.ifBlank { options.defaultCurrency }
+        val amountMinor = parsed.amountMinorUnits ?: return skippedRow(rowNumber, "Invalid amount.")
+        val isExpense = parsed.isExpense ?: options.defaultIsExpense
+        val createdAtMillis = parsed.date?.let { date ->
+            LocalDate.of(date.year, date.month, date.day).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        }
             ?: if (options.mapping[ImportColumnField.DATE] == null) System.currentTimeMillis()
-            else return skippedRow(rowNumber, "Unrecognized date: '$rawDate'.")
-        val absMinor = abs(parsedAmount)
-        val note = rawNote.trim().ifEmpty { "Imported entry" }
-        val isDup = isDuplicateEntry(existingEntries, account.id, absMinor, isExpense, note, createdAtMillis)
+            else return skippedRow(rowNumber, "Unrecognized date.")
+        val note = rawNote.trim().ifEmpty { parsed.description.ifEmpty { "Imported entry" } }
+        val isDup = parsed.isDuplicate || isDuplicateEntry(existingEntries, account.id, amountMinor, isExpense, note, createdAtMillis)
         return PreparedImportRow(
             rowNumber = rowNumber,
             accountId = account.id,
             accountName = account.name,
             currency = currency,
-            amountMinor = absMinor,
+            amountMinor = amountMinor,
             isExpense = isExpense,
             note = note,
-            categoryName = rawCategory,
+            categoryName = rawCategory ?: parsed.category,
             createdAtMillis = createdAtMillis,
             isDuplicate = isDup,
         )
@@ -183,45 +183,11 @@ object LedgerStatementImport {
         return accounts.firstOrNull { it.id == defaultId } ?: accounts.firstOrNull { !it.isArchived }
     }
 
-    private fun resolveIsExpense(rawType: String, signedAmount: Long, defaultIsExpense: Boolean): Boolean {
-        val t = rawType.trim().lowercase(Locale.ROOT)
-        return when {
-            t in setOf("income", "credit", "deposit", "in", "salary", "refund") -> false
-            t in setOf("expense", "debit", "withdrawal", "out", "purchase", "payment") -> true
-            signedAmount < 0L -> true
-            signedAmount > 0L && rawType.isBlank() -> defaultIsExpense
-            else -> defaultIsExpense
-        }
-    }
-
-    internal fun parseSignedMinor(raw: String, currency: String): Long? {
-        val trimmed = raw.trim().replace("$", "").replace("€", "").replace("USD", "", ignoreCase = true)
-            .replace("EUR", "", ignoreCase = true).replace("LBP", "", ignoreCase = true).trim()
-        if (trimmed.isEmpty()) return null
-        val isAccountingNeg = trimmed.startsWith("(") && trimmed.endsWith(")")
-        val normalized = if (isAccountingNeg) trimmed.drop(1).dropLast(1).trim() else trimmed
-        val negative = isAccountingNeg || normalized.startsWith("-") || normalized.startsWith("−")
-        val unsigned = normalized.removePrefix("-").removePrefix("−").removePrefix("+").replace(",", "").replace(" ", "")
-        val units = LedgerMoney.parseMinorUnits(unsigned, currency) ?: return null
-        return if (negative) -units else units
-    }
+    internal fun parseSignedMinor(raw: String, currency: String): Long? = SharedStatementImport.parseAmountMinor(raw, currency)
 
     internal fun parseDateMillis(raw: String): Long? {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return null
-        trimmed.toDoubleOrNull()?.let { serial ->
-            if (serial in 20000.0..80000.0) {
-                val date = LocalDate.of(1899, 12, 30).plusDays(serial.toLong())
-                return date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-            }
-        }
-        val datePart = trimmed.substringBefore('T').substringBefore(' ')
-        for (fmt in dateFormats) {
-            runCatching { LocalDate.parse(datePart, fmt) }.getOrNull()?.let { date ->
-                return date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-            }
-        }
-        return runCatching { Instant.parse(trimmed).toEpochMilli() }.getOrNull()
+        val date = SharedStatementImport.parseDate(raw) ?: return null
+        return LocalDate.of(date.year, date.month, date.day).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
     }
 
     private fun isDuplicateEntry(
@@ -259,43 +225,8 @@ object LedgerStatementImport {
     private fun cell(row: List<String>, index: Int?): String =
         if (index != null && index in row.indices) row[index].trim() else ""
 
-    private fun findHeader(headers: List<String>, keywords: List<String>): Int? =
-        headers.indexOfFirst { h -> keywords.any { kw -> h == kw || h.contains(kw) } }.takeIf { it >= 0 }
-
     private fun normalizeRowWidth(row: List<String>, width: Int): List<String> =
         if (row.size >= width) row.take(width) else row + List(width - row.size) { "" }
-
-    private fun parseCsvRecords(text: String): List<List<String>> {
-        val records = mutableListOf<List<String>>()
-        val current = mutableListOf<String>()
-        val field = StringBuilder()
-        var inQuotes = false
-        var i = 0
-        while (i < text.length) {
-            val ch = text[i]
-            when {
-                inQuotes && ch == '"' && i + 1 < text.length && text[i + 1] == '"' -> {
-                    field.append('"'); i++
-                }
-                ch == '"' -> inQuotes = !inQuotes
-                !inQuotes && ch == ',' -> {
-                    current += field.toString(); field.clear()
-                }
-                !inQuotes && (ch == '\n' || ch == '\r') -> {
-                    if (ch == '\r' && i + 1 < text.length && text[i + 1] == '\n') i++
-                    current += field.toString(); field.clear()
-                    records += current.toList(); current.clear()
-                }
-                else -> field.append(ch)
-            }
-            i++
-        }
-        if (field.isNotEmpty() || current.isNotEmpty()) {
-            current += field.toString(); records += current.toList()
-        }
-        return records
-    }
-
     private fun unzipEntries(bytes: ByteArray): Map<String, ByteArray> {
         val result = linkedMapOf<String, ByteArray>()
         ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->

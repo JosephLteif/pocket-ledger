@@ -1,4 +1,5 @@
 import Foundation
+import LedgerShared
 
 enum LoanContactMutationError: LocalizedError, Equatable {
     case invalidName
@@ -20,75 +21,92 @@ enum LoanContactMutationError: LocalizedError, Equatable {
 
 enum LoanContactDataOperation {
     static func adding(_ contact: LoanContact, to data: FinanceData) throws -> FinanceData {
-        guard !data.loanContacts.contains(where: { $0.id == contact.id }) else {
-            throw LoanContactMutationError.duplicateID
-        }
-
-        var updated = data
-        var contact = contact
-        contact.name = try validatedName(contact.name, in: data.loanPeople)
-        updated.loanContacts.append(contact)
-        return updated
+        return try applying(
+            LedgerLoanOperations.shared.addContact(
+                contact: sharedContact(contact),
+                contacts: data.loanContacts.map(sharedContact),
+                loans: data.loans.map(sharedLoan)
+            ),
+            to: data
+        )
     }
 
     static func updating(_ contact: LoanContact, in data: FinanceData) throws -> FinanceData {
-        var renamed = contact
-        renamed.name = try validatedName(contact.name, in: data.loanPeople, excludingID: contact.id)
-        return try replacing(contact.id, with: renamed, in: data)
+        return try applying(
+            LedgerLoanOperations.shared.updateContact(
+                contact: sharedContact(contact),
+                contacts: data.loanContacts.map(sharedContact),
+                loans: data.loans.map(sharedLoan)
+            ),
+            to: data
+        )
     }
 
     static func deleting(id: UUID, from data: FinanceData) throws -> FinanceData {
-        try replacing(id, with: nil, in: data)
+        return try applying(
+            LedgerLoanOperations.shared.deleteContact(
+                id: id.uuidString,
+                contacts: data.loanContacts.map(sharedContact),
+                loans: data.loans.map(sharedLoan)
+            ),
+            to: data
+        )
     }
 
     static func merging(_ sourceID: UUID, into targetID: UUID, in data: FinanceData) throws -> FinanceData {
-        guard sourceID != targetID, let target = data.loanPeople.first(where: { $0.id == targetID }) else {
-            throw LoanContactMutationError.notFound
-        }
-        return try replacing(sourceID, with: target, in: data)
+        return try applying(
+            LedgerLoanOperations.shared.mergeContacts(
+                sourceId: sourceID.uuidString,
+                targetId: targetID.uuidString,
+                contacts: data.loanContacts.map(sharedContact),
+                loans: data.loans.map(sharedLoan)
+            ),
+            to: data
+        )
     }
 
-    private static func replacing(_ id: UUID, with target: LoanContact?, in data: FinanceData) throws -> FinanceData {
-        guard let source = data.loanPeople.first(where: { $0.id == id }) else {
-            throw LoanContactMutationError.notFound
-        }
+    private static func sharedContact(_ contact: LoanContact) -> LedgerShared.LoanOperationContact {
+        LedgerShared.LoanOperationContact(id: contact.id.uuidString, name: contact.name)
+    }
+
+    private static func sharedLoan(_ loan: Loan) -> LedgerShared.LoanMutationRecord {
+        LedgerShared.LoanMutationRecord(
+            id: loan.id.uuidString,
+            counterparty: loan.counterparty,
+            contactId: loan.counterpartyContactID?.uuidString,
+            hiddenFromPeople: loan.hiddenFromPeople.map { KotlinBoolean(bool: $0) }
+        )
+    }
+
+    private static func applying(
+        _ result: LedgerShared.LoanContactMutationResult,
+        to data: FinanceData
+    ) throws -> FinanceData {
+        if let error = result.error { throw mutationError(error) }
+        guard result.loans.count == data.loans.count else { throw LoanContactMutationError.saveFailed }
         var updated = data
-        updated.loanContacts.removeAll { $0.id == id }
-        if let target, !updated.loanContacts.contains(where: { $0.id == target.id }) {
-            updated.loanContacts.append(target)
+        updated.loanContacts = try result.contacts.map { contact in
+            guard let id = UUID(uuidString: contact.id) else { throw LoanContactMutationError.saveFailed }
+            return LoanContact(id: id, name: contact.name)
         }
-        let savedIDs = Set(data.loanContacts.map(\.id))
-        for (index, loan) in data.loans.enumerated() {
-            let matches: Bool
-            if let linked = loan.counterpartyContactID, savedIDs.contains(linked) {
-                matches = linked == id
-            } else {
-                let name = loan.counterparty.trimmingCharacters(in: .whitespacesAndNewlines)
-                matches = name.localizedCaseInsensitiveCompare(source.name) == .orderedSame
-                    || target.map { name.localizedCaseInsensitiveCompare($0.name) == .orderedSame } == true
+        for (index, loan) in result.loans.enumerated() {
+            guard let id = UUID(uuidString: loan.id), id == updated.loans[index].id else {
+                throw LoanContactMutationError.saveFailed
             }
-            guard matches else { continue }
-            updated.loans[index].counterpartyContactID = target?.id
-            updated.loans[index].hiddenFromPeople = target == nil ? true : nil
-            if let target { updated.loans[index].counterparty = target.name }
+            updated.loans[index].counterparty = loan.counterparty
+            updated.loans[index].counterpartyContactID = loan.contactId.flatMap { UUID(uuidString: $0) }
+            updated.loans[index].hiddenFromPeople = loan.hiddenFromPeople?.boolValue
         }
         return updated
     }
 
-    private static func validatedName(
-        _ rawName: String,
-        in contacts: [LoanContact],
-        excludingID: UUID? = nil
-    ) throws -> String {
-        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { throw LoanContactMutationError.invalidName }
-        guard !contacts.contains(where: {
-            $0.id != excludingID
-                && $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    .localizedCaseInsensitiveCompare(name) == .orderedSame
-        }) else {
-            throw LoanContactMutationError.duplicateName
+    private static func mutationError(_ error: LedgerShared.LoanContactMutationCode) -> LoanContactMutationError {
+        switch error {
+        case .invalidName: .invalidName
+        case .duplicateId: .duplicateID
+        case .duplicateName: .duplicateName
+        case .notFound: .notFound
+        default: .notFound
         }
-        return name
     }
 }

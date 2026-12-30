@@ -1,5 +1,6 @@
 package com.josephlteif.pocketledger
 
+import com.josephlteif.pocketledger.shared.LedgerBackupCodec
 import com.josephlteif.pocketledger.shared.LedgerConversion
 import org.json.JSONArray
 import org.json.JSONObject
@@ -11,7 +12,8 @@ import java.util.Base64
 import java.util.UUID
 
 private fun money(currency: String, minor: Long) = JSONObject().put("currency", currency).put("minorUnits", minor)
-private fun month(key: Int) = JSONObject().put("era", 1).put("year", key / 100).put("month", key % 100)
+private fun month(key: Int) = JSONObject().put("era", 1)
+    .put("year", LedgerBackupCodec.monthKeyYear(key)).put("month", LedgerBackupCodec.monthKeyMonth(key))
 private fun LocalDate.timestamp() = atStartOfDay(ZoneId.systemDefault()).toInstant().toString()
 private fun Long.timestamp() = Instant.ofEpochMilli(this).truncatedTo(ChronoUnit.SECONDS).toString()
 private fun JSONObject.byId(key: String) = rows(key).associateBy { it.getString("id") }
@@ -302,11 +304,23 @@ fun exportSnapshotAsV1Json(snapshot: LedgerSnapshot): String {
             .put("createdAt", meta.optString("createdAt", now))
             .put("receiptItems", meta.optJSONArray("receiptItems") ?: JSONArray())
     }))
-    require(data.toString().toByteArray().size <= MAX_RECEIPT_BYTES)
-    require(snapshot.receipts.sumOf { it.bytes.size.toLong() } <= MAX_BACKUP_BYTES * 3 / 4)
-    return JSONObject().put("format", "pocket-ledger-backup-bundle").put("version", 1)
+    require(data.toString().toByteArray().size <= LedgerBackupCodec.MAX_RECEIPT_BYTES)
+    val attachmentIds = snapshot.receipts.map { it.id }
+    require(attachmentIds.all { LedgerBackupCodec.isValidUuid(it) })
+    require(snapshot.receipts.sumOf { it.bytes.size.toLong() } <= LedgerBackupCodec.MAX_BACKUP_BYTES * 3 / 4)
+    val json = JSONObject().put("format", LedgerBackupCodec.BUNDLE_FORMAT)
+        .put("version", LedgerBackupCodec.CURRENT_VERSION)
         .put("exportedAt", now).put("data", data)
         .put("attachments", JSONArray(snapshot.receipts.map {
             JSONObject().put("id", it.id).put("data", Base64.getEncoder().encodeToString(it.bytes))
         })).toString()
+    require(json.toByteArray().size <= LedgerBackupCodec.MAX_BACKUP_BYTES)
+    require(LedgerBackupCodec.validateBundleEnvelope(
+        LedgerBackupCodec.BUNDLE_FORMAT,
+        LedgerBackupCodec.CURRENT_VERSION,
+        json,
+        attachmentIds,
+        data.rows("attachments").map { it.getString("id") },
+    ))
+    return json
 }

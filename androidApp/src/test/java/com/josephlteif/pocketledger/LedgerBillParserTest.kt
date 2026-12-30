@@ -1,5 +1,6 @@
 package com.josephlteif.pocketledger
 
+import com.josephlteif.pocketledger.shared.BillMoneyAmount
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

@@ -26,9 +26,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.josephlteif.pocketledger.shared.LedgerMetalQuotes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
@@ -48,11 +48,8 @@ object LedgerMetalApi {
 
     suspend fun fetchUsdPerOunce(metal: String, force: Boolean = false): MetalSpotQuote? {
         val normalized = metal.lowercase()
-        val symbol = when (normalized) {
-            "gold" -> "XAU"
-            "silver" -> "XAG"
-            else -> return null
-        }
+        val symbol = LedgerMetalQuotes.symbolForMetal(normalized) ?: return null
+        val endpointUrl = LedgerMetalQuotes.endpointUrl(normalized) ?: return null
         val now = System.currentTimeMillis()
         synchronized(cache) {
             val cached = cache[symbol]
@@ -61,7 +58,7 @@ object LedgerMetalApi {
             }
         }
         return withContext(Dispatchers.IO) {
-            val conn = (URL("https://api.gold-api.com/price/$symbol/USD").openConnection() as? HttpURLConnection)
+            val conn = (URL(endpointUrl).openConnection() as? HttpURLConnection)
                 ?: return@withContext null
             try {
                 conn.requestMethod = "GET"
@@ -70,7 +67,8 @@ object LedgerMetalApi {
                 conn.setRequestProperty("Accept", "application/json")
                 if (conn.responseCode !in 200..299) return@withContext null
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val usdPerOz = parseGoldApiPrice(body) ?: return@withContext null
+                val usdPerOz = LedgerMetalQuotes.parseResponse(body, symbol)
+                    ?.usdPricePerTroyOunceText?.toBigDecimalOrNull() ?: return@withContext null
                 val quote = MetalSpotQuote(normalized, usdPerOz, System.currentTimeMillis())
                 synchronized(cache) { cache[symbol] = quote }
                 quote
@@ -83,11 +81,10 @@ object LedgerMetalApi {
     }
 }
 
-fun parseGoldApiPrice(jsonBody: String): BigDecimal? = runCatching {
-    val obj = JSONObject(jsonBody)
-    val raw = obj.opt("price")?.toString()?.trim() ?: return null
-    BigDecimal(raw).takeIf { it.signum() > 0 }
-}.getOrNull()
+fun parseGoldApiPrice(jsonBody: String): BigDecimal? =
+    LedgerMetalQuotes.parseResponse(jsonBody, null)
+        ?.usdPricePerTroyOunceText?.toBigDecimalOrNull()
+        ?.takeIf { it.signum() > 0 }
 
 fun convertUsdPerOzToCurrencyPerGram(
     usdPerOz: BigDecimal,

@@ -1,4 +1,5 @@
 import Foundation
+import LedgerShared
 
 enum TransactionFilter: String, CaseIterable, Identifiable, Hashable {
     case all = "All"
@@ -9,20 +10,6 @@ enum TransactionFilter: String, CaseIterable, Identifiable, Hashable {
 
     var id: String { rawValue }
 
-    var kind: TransactionKind? {
-        switch self {
-        case .all:
-            return nil
-        case .expense:
-            return .expense
-        case .income:
-            return .income
-        case .transfer:
-            return .transfer
-        case .uncategorized:
-            return .expense
-        }
-    }
 }
 
 enum TransactionPeriod: String, CaseIterable, Identifiable, Hashable {
@@ -125,15 +112,41 @@ struct TransactionListSnapshot {
         calendar: Calendar = .current
     ) -> TransactionListSnapshot {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sharedFilterKind: LedgerShared.TransactionFilterKind
+        switch filter {
+        case .all: sharedFilterKind = .all
+        case .expense: sharedFilterKind = .expense
+        case .income: sharedFilterKind = .income
+        case .transfer: sharedFilterKind = .transfer
+        case .uncategorized: sharedFilterKind = .uncategorized
+        }
+        let sharedQuickFilter: LedgerShared.TransactionQuickFilterKind
+        switch quickFilter {
+        case .none: sharedQuickFilter = .none
+        case .thisMonth: sharedQuickFilter = .thisMonth
+        case .uncategorized: sharedQuickFilter = .uncategorized
+        case .needsReceipt: sharedQuickFilter = .needsReceipt
+        case .cash: sharedQuickFilter = .cash
+        }
+        let sharedCategoriesByID = Dictionary(uniqueKeysWithValues: index.categoriesByID.values.map { category in
+            (category.id.uuidString, LedgerShared.CategoryNode(
+                id: category.id.uuidString,
+                name: category.name,
+                parentId: category.parentID?.uuidString,
+                includeInTotals: category.includeInTotals,
+                isArchived: category.isArchived
+            ))
+        })
+        let sharedCriteria = LedgerShared.TransactionFilterCriteria(
+            filterKind: sharedFilterKind,
+            quickFilter: sharedQuickFilter,
+            accountId: accountID?.uuidString,
+            categoryId: categoryID?.uuidString,
+            includesCategoryDescendants: includesCategoryDescendants,
+            categoriesById: sharedCategoriesByID,
+            query: query
+        )
         let filteredTransactions = index.sortedTransactions.filter { transaction in
-            let matchesKind: Bool
-            if filter == .uncategorized {
-                matchesKind = transaction.kind == .expense && index.categoryIDs(for: transaction).contains(nil)
-            } else {
-                matchesKind = filter.kind.map { transaction.kind == $0 } ?? true
-            }
-            guard matchesKind else { return false }
-
             let matchesPeriod: Bool
             if period == .custom {
                 let start = calendar.startOfDay(for: customStartDate)
@@ -147,51 +160,50 @@ struct TransactionListSnapshot {
             }
             guard matchesPeriod else { return false }
 
-            if let categoryID {
-                guard index.transactionMatchesCategory(
-                    transaction,
-                    selectedCategoryID: categoryID,
-                    includesDescendants: includesCategoryDescendants
-                ) else { return false }
+            let sharedTransactionKind: LedgerShared.LedgerTransactionKind
+            switch transaction.kind {
+            case .expense: sharedTransactionKind = .expense
+            case .income: sharedTransactionKind = .income
+            case .transfer: sharedTransactionKind = .transfer
             }
+            let movements = transaction.outflows + transaction.inflows
+            let candidate = LedgerShared.TransactionFilterCandidate(
+                transactionKind: sharedTransactionKind,
+                categoryIds: index.categoryIDs(for: transaction).map { $0?.uuidString },
+                accountIds: movements.map { $0.accountID.uuidString },
+                hasCashAccount: movements.contains { index.account(with: $0.accountID)?.type == .cash },
+                hasAttachments: !transaction.attachmentIDs.isEmpty,
+                searchableFields: [FinanceSearch.searchableText(
+                    for: transaction,
+                    index: index,
+                    includeAmounts: includeAmountsInSearch
+                )]
+            )
+            guard LedgerPresentation.shared.matchesTransactionFilter(
+                transaction: candidate,
+                criteria: sharedCriteria
+            ) else { return false }
 
-            if let accountID {
-                let movements = transaction.outflows + transaction.inflows
-                guard movements.contains(where: { $0.accountID == accountID }) else { return false }
-
-                if let reportingCurrency {
-                    let accountOutflows = transaction.outflows.filter { $0.accountID == accountID }
-                    let accountInflows = transaction.inflows.filter { $0.accountID == accountID }
-                    let accountNet = index.movementTotal(
-                        accountOutflows,
-                        currency: reportingCurrency,
-                        exchangeRate: transaction.exchangeRate
-                    ) - index.movementTotal(
-                        accountInflows,
-                        currency: reportingCurrency,
-                        exchangeRate: transaction.exchangeRate
-                    )
-                    guard accountNet > 0 else { return false }
-                }
+            if let accountID, let reportingCurrency {
+                let accountOutflows = transaction.outflows.filter { $0.accountID == accountID }
+                let accountInflows = transaction.inflows.filter { $0.accountID == accountID }
+                let accountNet = index.movementTotal(
+                    accountOutflows,
+                    currency: reportingCurrency,
+                    exchangeRate: transaction.exchangeRate
+                ) - index.movementTotal(
+                    accountInflows,
+                    currency: reportingCurrency,
+                    exchangeRate: transaction.exchangeRate
+                )
+                guard accountNet > 0 else { return false }
             }
 
             if let reportingCurrency, transaction.kind == .expense {
                 guard index.netExpenseAmount(transaction, currency: reportingCurrency) > 0 else { return false }
             }
 
-            switch quickFilter {
-            case .none, .thisMonth, .uncategorized:
-                break
-            case .needsReceipt:
-                guard transaction.attachmentIDs.isEmpty else { return false }
-            case .cash:
-                guard (transaction.outflows + transaction.inflows).contains(where: {
-                    index.account(with: $0.accountID)?.type == .cash
-                }) else { return false }
-            }
-
-            guard !query.isEmpty else { return true }
-            return FinanceSearch.matches(transaction, query: query, index: index, includeAmounts: includeAmountsInSearch)
+            return true
         }
 
         var expenseTotals: [LedgerCurrency: Int64] = [:]

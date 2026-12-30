@@ -1,7 +1,5 @@
 import Foundation
-#if canImport(LedgerShared)
 import LedgerShared
-#endif
 
 struct LedgerIndex {
     struct MonthCategoryCurrencyKey: Hashable {
@@ -24,9 +22,7 @@ struct LedgerIndex {
     let balancesByAccountID: [UUID: Int64]
     let valuationData: FinanceData
     let expenseTotalsByMonthCategoryCurrency: [MonthCategoryCurrencyKey: Int64]
-    #if canImport(LedgerShared)
     private let sharedCategories: [String: CategoryNode]
-    #endif
 
     init(data: FinanceData, calendar: Calendar = .current) {
         valuationData = data
@@ -47,7 +43,6 @@ struct LedgerIndex {
         self.rootCategories = data.categories.filter { $0.parentID == nil && !$0.isArchived }
 
         var categoryAncestorsByID: [UUID: [UUID]] = [:]
-        var categoryPathsByID: [UUID: String] = [:]
         for category in data.categories {
             var ancestors: [UUID] = []
             var visited: Set<UUID> = []
@@ -61,13 +56,8 @@ struct LedgerIndex {
             }
 
             categoryAncestorsByID[category.id] = ancestors
-            let names = ancestors.reversed().compactMap { categoriesByID[$0]?.name }
-            categoryPathsByID[category.id] = names.isEmpty
-                ? "Uncategorized"
-                : names.joined(separator: " / ")
         }
         self.categoryAncestorsByID = categoryAncestorsByID
-        #if canImport(LedgerShared)
         let nodes = Dictionary(uniqueKeysWithValues: data.categories.map { category in
             (category.id.uuidString, CategoryNode(
                 id: category.id.uuidString, name: category.name, parentId: category.parentID?.uuidString,
@@ -83,9 +73,6 @@ struct LedgerIndex {
             )
         }
         self.categoryPathsByID = sharedPaths
-        #else
-        self.categoryPathsByID = categoryPathsByID
-        #endif
 
         self.sortedTransactions = data.transactions.sorted { lhs, rhs in
             if lhs.date != rhs.date {
@@ -94,7 +81,6 @@ struct LedgerIndex {
             return lhs.id.uuidString < rhs.id.uuidString
         }
 
-        #if canImport(LedgerShared)
         let openings = Dictionary(uniqueKeysWithValues: data.accounts.map {
             ($0.id.uuidString, KotlinLong(longLong: $0.openingBalance.minorUnits))
         })
@@ -129,36 +115,6 @@ struct LedgerIndex {
             balancesByAccountID[account.id] = sharedBalances?[account.id.uuidString]?.int64Value ?? account.openingBalance.minorUnits
         }
         self.balancesByAccountID = balancesByAccountID
-        #else
-        var balancesByAccountID = data.accounts.reduce(into: [UUID: Int64]()) {
-            $0[$1.id] = $1.openingBalance.minorUnits
-        }
-        for transaction in data.transactions {
-            for movement in transaction.outflows {
-                guard let account = accountsByID[movement.accountID],
-                      let amount = financeConvertedMinorUnits(
-                          movement.money,
-                          to: account.currency,
-                          using: transaction.exchangeRate
-                      ) else {
-                    continue
-                }
-                balancesByAccountID[movement.accountID, default: 0] -= amount
-            }
-            for movement in transaction.inflows {
-                guard let account = accountsByID[movement.accountID],
-                      let amount = financeConvertedMinorUnits(
-                          movement.money,
-                          to: account.currency,
-                          using: transaction.exchangeRate
-                      ) else {
-                    continue
-                }
-                balancesByAccountID[movement.accountID, default: 0] += amount
-            }
-        }
-        self.balancesByAccountID = balancesByAccountID
-        #endif
 
         self.expenseTotalsByMonthCategoryCurrency = Self.makeExpenseTotals(
             transactions: data.transactions,
@@ -203,34 +159,21 @@ struct LedgerIndex {
     }
 
     func categoryIncludedInTotals(_ categoryID: UUID?) -> Bool {
-        #if canImport(LedgerShared)
         return LedgerCategories.shared.isIncludedInTotals(
             categoryId: categoryID?.uuidString,
             byId: sharedCategories,
             balanceAdjustmentOverride: balanceAdjustmentOverride.map { KotlinBoolean(bool: $0) }
         )
-        #else
-        return Self.categoryIsIncluded(
-            categoryID,
-            categoriesByID: categoriesByID,
-            categoryAncestorsByID: categoryAncestorsByID,
-            balanceAdjustmentOverride: balanceAdjustmentOverride
-        )
-        #endif
     }
 
     func categoryMatches(_ categoryID: UUID?, selectedCategoryID: UUID?) -> Bool {
         guard let selectedCategoryID else { return true }
         guard let categoryID else { return false }
-        #if canImport(LedgerShared)
         return LedgerCategories.shared.matches(
             categoryId: categoryID.uuidString,
             selectedCategoryId: selectedCategoryID.uuidString,
             byId: sharedCategories
         )
-        #else
-        return categoryAncestorsByID[categoryID]?.contains(selectedCategoryID) ?? (categoryID == selectedCategoryID)
-        #endif
     }
 
     func categoryIDs(for transaction: LedgerTransaction) -> [UUID?] {
@@ -312,7 +255,6 @@ struct LedgerIndex {
     }
 
     func availableBalance(for currency: LedgerCurrency) -> Money {
-        #if canImport(LedgerShared)
         let sharedAccounts = valuationData.accounts.map { account in
             AvailableBalanceAccount(
                 currency: account.currency.rawValue,
@@ -328,25 +270,37 @@ struct LedgerIndex {
         ) {
             return Money(currency: currency, minorUnits: shared.int64Value)
         }
-        #endif
         let accounts = activeAccounts.filter { $0.currency == currency && $0.type != .loan && $0.includeInTotals }
         let total = accounts.reduce(Int64.zero) { $0 + valuation(for: $1).minorUnits }
         return Money(currency: currency, minorUnits: total)
     }
 
     func loanBalance(for currency: LedgerCurrency) -> Money {
-        let total = activeAccounts
-            .filter { $0.currency == currency && $0.type == .loan && $0.includeInTotals }
-            .reduce(Int64.zero) { $0 + (balancesByAccountID[$1.id] ?? $1.openingBalance.minorUnits) }
+        let accounts = valuationData.accounts.map { account in
+            AnalyticsAccount(
+                id: account.id.uuidString,
+                currency: account.currency.rawValue,
+                isLoan: account.type == .loan,
+                includeInTotals: account.includeInTotals,
+                isArchived: account.isArchived,
+                openingBalanceMinorUnits: account.openingBalance.minorUnits
+            )
+        }
+        let balances = Dictionary(uniqueKeysWithValues: balancesByAccountID.map {
+            ($0.key.uuidString, KotlinLong(longLong: $0.value))
+        })
+        let total = LedgerAnalyticsEngine.shared.loanAccountBalance(
+            accounts: accounts,
+            balancesByAccountId: balances,
+            currency: currency.rawValue
+        )
         return Money(currency: currency, minorUnits: total)
     }
 
     func lentLoanBalance(for currency: LedgerCurrency) -> Money {
-        #if canImport(LedgerShared)
         if let shared = sharedLoanBalance(for: currency, direction: .lent) {
             return Money(currency: currency, minorUnits: shared)
         }
-        #endif
         let total = loans
             .filter { $0.currency == currency && $0.direction == .lent }
             .reduce(Int64.zero) { $0 + $1.outstandingAmount.minorUnits }
@@ -354,18 +308,15 @@ struct LedgerIndex {
     }
 
     func borrowedLoanBalance(for currency: LedgerCurrency) -> Money {
-        #if canImport(LedgerShared)
         if let shared = sharedLoanBalance(for: currency, direction: .borrowed) {
             return Money(currency: currency, minorUnits: shared)
         }
-        #endif
         let total = loans
             .filter { $0.currency == currency && $0.direction == .borrowed }
             .reduce(Int64.zero) { $0 + $1.outstandingAmount.minorUnits }
         return Money(currency: currency, minorUnits: total)
     }
 
-    #if canImport(LedgerShared)
     private func sharedLoanBalance(for currency: LedgerCurrency, direction: LoanDirection) -> Int64? {
         let matching = loans.filter { $0.currency == currency && $0.direction == direction }
         guard matching.allSatisfy({
@@ -392,29 +343,29 @@ struct LedgerIndex {
         let sharedTotals = LedgerLoans.shared.totalsByCurrency(loans: sharedLoans, direction: targetDir)
         return matching.isEmpty ? 0 : (sharedTotals[currency.rawValue] as? KotlinLong)?.int64Value
     }
-    #endif
 
     func movementTotal(
         _ movements: [MoneyMovement],
         currency: LedgerCurrency,
         exchangeRate: ExchangeRate?
     ) -> Int64 {
-        movements.reduce(Int64.zero) { total, movement in
-            guard accountsByID[movement.accountID]?.includeInTotals == true,
-                  let converted = financeConvertedMinorUnits(
-                      movement.money,
-                      to: currency,
-                      using: exchangeRate
-                  ) else {
-                return total
-            }
-            return total + converted
+        let sharedMovements = movements.map {
+            Self.sharedAnalyticsMovement($0, accountsByID: accountsByID)
         }
+        return LedgerAnalyticsEngine.shared.movementTotal(
+            movements: sharedMovements,
+            targetCurrency: currency.rawValue,
+            exchangeRate: Self.sharedAnalyticsRate(exchangeRate)
+        )
     }
 
     func netExpenseAmount(_ transaction: LedgerTransaction, currency: LedgerCurrency) -> Int64 {
-        guard transaction.kind == .expense else { return 0 }
-        return max(expenseAmountsByCategory(transaction, currency: currency).values.reduce(0, +), 0)
+        return LedgerAnalyticsEngine.shared.netExpenseAmount(
+            transaction: Self.sharedAnalyticsTransaction(transaction, accountsByID: accountsByID),
+            targetCurrency: currency.rawValue,
+            categoriesById: sharedCategories,
+            balanceAdjustmentOverride: balanceAdjustmentOverride.map { KotlinBoolean(bool: $0) }
+        )
     }
 
     func expenseAmountsByCategory(
@@ -461,61 +412,19 @@ struct LedgerIndex {
         interval: DateInterval,
         calendar: Calendar = .current
     ) -> Money {
-        let budgetCategoryIDs = Set(categoriesByID.keys.filter {
-            categoryMatches($0, selectedCategoryID: categoryID)
-        })
-
-        guard let month = calendar.dateInterval(of: .month, for: interval.start),
-              month.start == interval.start,
-              month.end == interval.end else {
-            let total = sortedTransactions
-                .filter {
-                    $0.kind == .expense
-                        && interval.contains($0.date)
-                }
-                .reduce(Int64.zero) { total, transaction in
-                    let amounts = expenseAmountsByCategory(transaction, currency: currency)
-                    let categoryTotal = amounts.reduce(Int64.zero) { subtotal, amount in
-                        guard let categoryID = amount.key,
-                              budgetCategoryIDs.contains(categoryID) else {
-                            return subtotal
-                        }
-                        return subtotal + amount.value
-                    }
-                    return total + categoryTotal
-                }
-            return Money(currency: currency, minorUnits: total)
+        let transactions = sortedTransactions.map {
+            Self.sharedAnalyticsTransaction($0, accountsByID: accountsByID)
         }
-
-        #if canImport(LedgerShared)
-        let expenses = expenseTotalsByMonthCategoryCurrency.compactMap { key, amount -> BudgetExpense? in
-            guard key.monthStart == month.start, key.currency == currency else { return nil }
-            return BudgetExpense(
-                categoryId: key.categoryID?.uuidString, currency: key.currency.rawValue,
-                minorUnits: amount, includeAccountInTotals: true
-            )
-        }
-        if let shared = LedgerBudgets.shared.spentForCategory(
+        let total = LedgerAnalyticsEngine.shared.categorySpentForRange(
+            transactions: transactions,
             budgetCategoryId: categoryID.uuidString,
             currency: currency.rawValue,
-            expenses: expenses,
-            categoriesById: sharedCategories
-        ) {
-            return Money(currency: currency, minorUnits: shared.int64Value)
-        }
-        #endif
-        let total = budgetCategoryIDs.reduce(Int64.zero) { total, categoryID in
-            total + dataForMonth(
-                month.start,
-                categoryID: categoryID,
-                currency: currency,
-                calendar: calendar
-            )
-        }
-        return Money(
-            currency: currency,
-            minorUnits: total
+            categoriesById: sharedCategories,
+            balanceAdjustmentOverride: balanceAdjustmentOverride.map { KotlinBoolean(bool: $0) },
+            startEpochMillis: interval.start.timeIntervalSince1970 * 1_000,
+            endEpochMillis: interval.end.timeIntervalSince1970 * 1_000
         )
+        return Money(currency: currency, minorUnits: total)
     }
 
     func dataForMonth(
@@ -572,26 +481,6 @@ struct LedgerIndex {
         return totals
     }
 
-    private static func categoryIsIncluded(
-        _ categoryID: UUID?,
-        categoriesByID: [UUID: LedgerCategory],
-        categoryAncestorsByID: [UUID: [UUID]],
-        balanceAdjustmentOverride: Bool?
-    ) -> Bool {
-        guard let categoryID else { return true }
-        for id in categoryAncestorsByID[categoryID] ?? [categoryID] {
-            guard let category = categoriesByID[id] else { break }
-            let name = category.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let isLegacyAdjustment = category.parentID == nil
-                && name.caseInsensitiveCompare("Modified Bal.") == .orderedSame
-            if let balanceAdjustmentOverride, id == LedgerCategory.balanceAdjustmentID || isLegacyAdjustment {
-                if !balanceAdjustmentOverride { return false }
-                continue
-            }
-            if isLegacyAdjustment || !category.includeInTotals { return false }
-        }
-        return true
-    }
 
     private static func expenseAmountsByCategory(
         _ transaction: LedgerTransaction,
@@ -601,49 +490,72 @@ struct LedgerIndex {
         categoryAncestorsByID: [UUID: [UUID]],
         balanceAdjustmentOverride: Bool? = nil
     ) -> [UUID?: Int64] {
+        let values = LedgerAnalyticsEngine.shared.expenseAmountsByCategory(
+            transaction: Self.sharedAnalyticsTransaction(transaction, accountsByID: accountsByID),
+            targetCurrency: currency.rawValue,
+            categoriesById: Self.sharedCategoryNodes(categoriesByID),
+            balanceAdjustmentOverride: balanceAdjustmentOverride.map { KotlinBoolean(bool: $0) }
+        )
         var amounts: [UUID?: Int64] = [:]
-        let refundCategoryID = transaction.categoryID
-            ?? transaction.outflows.first.flatMap { transaction.categoryID(for: $0) }
-
-        for movement in transaction.expenseOutflows {
-            let categoryID = transaction.categoryID(for: movement)
-            guard categoryIsIncluded(
-                    categoryID,
-                    categoriesByID: categoriesByID,
-                    categoryAncestorsByID: categoryAncestorsByID,
-                    balanceAdjustmentOverride: balanceAdjustmentOverride
-                  ),
-                  accountsByID[movement.accountID]?.includeInTotals == true,
-                  let converted = financeConvertedMinorUnits(
-                      movement.money,
-                      to: currency,
-                      using: transaction.exchangeRate
-                  ) else {
-                continue
-            }
-            amounts[categoryID, default: 0] += converted
+        for value in values {
+            amounts[value.categoryId.flatMap { UUID(uuidString: $0) }] = value.minorUnits
         }
-
-        for movement in transaction.inflows {
-            let categoryID = movement.categoryID ?? refundCategoryID
-            guard categoryIsIncluded(
-                    categoryID,
-                    categoriesByID: categoriesByID,
-                    categoryAncestorsByID: categoryAncestorsByID,
-                    balanceAdjustmentOverride: balanceAdjustmentOverride
-                  ),
-                  accountsByID[movement.accountID]?.includeInTotals == true,
-                  let converted = financeConvertedMinorUnits(
-                      movement.money,
-                      to: currency,
-                      using: transaction.exchangeRate
-                  ) else {
-                continue
-            }
-            amounts[categoryID, default: 0] -= converted
-        }
-
         return amounts
+    }
+
+    private static func sharedAnalyticsRate(_ rate: ExchangeRate?) -> ExchangeRateSpec? {
+        guard let rate else { return nil }
+        return ExchangeRateSpec(
+            baseCurrency: rate.baseCurrency.rawValue,
+            quoteCurrency: rate.quoteCurrency.rawValue,
+            quoteUnitsPerBaseUnit: NSDecimalNumber(decimal: rate.quoteUnitsPerBaseUnit).stringValue
+        )
+    }
+
+    private static func sharedAnalyticsMovement(
+        _ movement: MoneyMovement,
+        accountsByID: [UUID: Account],
+        categoryID: UUID? = nil
+    ) -> AnalyticsMovement {
+        AnalyticsMovement(
+            accountId: movement.accountID.uuidString,
+            currency: movement.money.currency.rawValue,
+            minorUnits: movement.money.minorUnits,
+            includeInTotals: accountsByID[movement.accountID]?.includeInTotals == true,
+            categoryId: (categoryID ?? movement.categoryID)?.uuidString
+        )
+    }
+
+    private static func sharedAnalyticsTransaction(
+        _ transaction: LedgerTransaction,
+        accountsByID: [UUID: Account]
+    ) -> AnalyticsTransaction {
+        AnalyticsTransaction(
+            isExpense: transaction.kind == .expense,
+            dateEpochMillis: transaction.date.timeIntervalSince1970 * 1_000,
+            categoryId: transaction.categoryID?.uuidString,
+            outflows: transaction.expenseOutflows.map {
+                Self.sharedAnalyticsMovement($0, accountsByID: accountsByID, categoryID: transaction.categoryID(for: $0))
+            },
+            inflows: transaction.inflows.map { Self.sharedAnalyticsMovement($0, accountsByID: accountsByID) },
+            exchangeRate: Self.sharedAnalyticsRate(transaction.exchangeRate),
+            refundCategoryId: (transaction.categoryID
+                ?? transaction.outflows.first.flatMap { transaction.categoryID(for: $0) })?.uuidString
+        )
+    }
+
+    private static func sharedCategoryNodes(
+        _ categoriesByID: [UUID: LedgerCategory]
+    ) -> [String: CategoryNode] {
+        Dictionary(uniqueKeysWithValues: categoriesByID.values.map { category in
+            (category.id.uuidString, CategoryNode(
+                id: category.id.uuidString,
+                name: category.name,
+                parentId: category.parentID?.uuidString,
+                includeInTotals: category.includeInTotals,
+                isArchived: category.isArchived
+            ))
+        })
     }
 }
 

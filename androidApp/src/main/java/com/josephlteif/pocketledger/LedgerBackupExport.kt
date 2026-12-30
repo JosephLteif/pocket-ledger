@@ -1,6 +1,7 @@
 package com.josephlteif.pocketledger
 
 import com.josephlteif.pocketledger.shared.ExchangeRateSpec
+import com.josephlteif.pocketledger.shared.LedgerBackupCodec
 import com.josephlteif.pocketledger.shared.LedgerBackupSchema
 import com.josephlteif.pocketledger.shared.LedgerBalances
 import com.josephlteif.pocketledger.shared.LedgerConversion
@@ -12,11 +13,10 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.util.Base64
-import java.util.UUID
 
 // Keep individual Room values safely below the SQLite CursorWindow limit.
-const val MAX_RECEIPT_BYTES = 1_572_864
-internal const val MAX_BACKUP_BYTES = 12 * 1024 * 1024
+const val MAX_RECEIPT_BYTES = LedgerBackupCodec.MAX_RECEIPT_BYTES
+internal const val MAX_BACKUP_BYTES = LedgerBackupCodec.MAX_BACKUP_BYTES
 
 fun LedgerSnapshot.isEmptyForImport() = accounts.isEmpty() && categories.isEmpty() && entries.isEmpty() &&
     budgets.isEmpty() && budgetLimits.isEmpty() && budgetHistory.isEmpty() && loans.isEmpty() &&
@@ -77,7 +77,7 @@ internal fun JSONObject.rows(key: String): List<JSONObject> {
 
 private fun JSONObject.optional(key: String) = if (isNull(key)) null else get(key).toString()
 private fun JSONObject.required(key: String) = (get(key) as String).also { require(it.isNotBlank()) }
-private fun JSONObject.id() = required("id").also { require(UUID.fromString(it).toString().equals(it, true)) }
+private fun JSONObject.id() = required("id").also { require(LedgerBackupCodec.isValidUuid(it)) }
 private fun JSONObject.units(key: String) = get(key).toString().toLong()
 private fun JSONObject.money(key: String, currency: String): Long {
     val amount = getJSONObject(key)
@@ -91,20 +91,37 @@ internal fun JSONObject.rate() = ExchangeRateSpec(
 )
 
 private fun JSONObject.date(key: String) = Instant.parse(required(key)).atZone(ZoneId.systemDefault()).toLocalDate()
-private fun LocalDate.monthKey() = year * 100 + monthValue
+private fun LocalDate.monthKey() = LedgerBackupCodec.makeMonthKey(year, monthValue)
 private fun JSONObject.monthKey(): Int {
     val month = YearMonth.of(getInt("year"), getInt("month"))
-    return month.year * 100 + month.monthValue
+    return LedgerBackupCodec.makeMonthKey(month.year, month.monthValue)
 }
 
 private fun List<JSONObject>.indexed() = associateBy { it.id() }.also { require(it.size == size) }
 
 fun parseV1BackupJson(json: String): LedgerSnapshot? = try {
-    require(json.toByteArray().size <= MAX_BACKUP_BYTES)
-    require(LedgerBackupSchema.inspectPayloadJson(json).error == null)
+    require(json.toByteArray().size <= LedgerBackupCodec.MAX_BACKUP_BYTES)
     val root = JSONObject(json)
     val wrapped = root.has("format")
     val data = if (wrapped) root.getJSONObject("data") else root
+    if (wrapped) {
+        val format = root.getString("format")
+        val version = root.get("version").toString().toInt()
+        val isValidEnvelope = if (format == LedgerBackupCodec.BUNDLE_FORMAT) {
+            LedgerBackupCodec.validateBundleEnvelope(
+                format,
+                version,
+                json,
+                root.rows("attachments").map { it.required("id") },
+                data.rows("attachments").map { it.required("id") },
+            )
+        } else {
+            LedgerBackupCodec.validateBackupEnvelope(format, version, json)
+        }
+        require(isValidEnvelope)
+    } else {
+        require(LedgerBackupSchema.inspectPayloadJson(json).error == null)
+    }
     val placeholderAccountIds = mutableSetOf<String>()
     val metalPurchases = mutableListOf<LedgerMetalPurchaseEntity>()
     val metalSales = mutableListOf<LedgerMetalSaleEntity>()
@@ -284,7 +301,7 @@ fun parseV1BackupJson(json: String): LedgerSnapshot? = try {
     require(metadata.keys == files.keys && metadata.keys == receiptOwners.keys)
     val receipts = files.map { (id, f) ->
         val bytes = Base64.getDecoder().decode(f.required("data"))
-        require(bytes.size in 1..MAX_RECEIPT_BYTES)
+        require(bytes.size in 1..LedgerBackupCodec.MAX_RECEIPT_BYTES)
         val meta = metadata.getValue(id)
         val name = meta.required("fileName")
         require(name.length <= 255 && '/' !in name && '\\' !in name)
@@ -409,7 +426,7 @@ fun parseV1BackupJson(json: String): LedgerSnapshot? = try {
     // Retain iOS-only history, metadata and movement details when re-exporting.
     val archive = if (wrapped) {
         val stored = data.toString()
-        require(stored.toByteArray().size <= MAX_RECEIPT_BYTES)
+        require(stored.toByteArray().size <= LedgerBackupCodec.MAX_RECEIPT_BYTES)
         LedgerArchiveEntity(json = stored)
     } else null
     LedgerSnapshot(

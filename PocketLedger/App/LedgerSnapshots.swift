@@ -1,7 +1,5 @@
 import Foundation
-#if canImport(LedgerShared)
 import LedgerShared
-#endif
 
 enum FinanceAttentionDestination: Hashable {
     case uncategorizedTransactions
@@ -13,6 +11,30 @@ enum FinanceAttentionDestination: Hashable {
 enum FinanceAttentionSeverity: Hashable {
     case notice
     case warning
+}
+
+private struct DashboardBudgetSummaryResult {
+    let snapshots: [DashboardBudgetSnapshot]
+    let metrics: [BudgetSummaryMetrics]
+}
+
+private struct DashboardScheduleProjection {
+    let entryCounts: [LedgerCurrency: Int]
+    let changes: [LedgerCurrency: Int64]
+    let shortfalls: [LedgerCurrency: Date]
+}
+
+private struct DashboardMonthActivity {
+    let transactionCount: Int
+    let categoryCounts: [UUID: Int]
+    let flows: [CashFlowMovement]
+}
+
+private struct DashboardMonthSummary {
+    let income: [LedgerCurrency: Int64]
+    let expenses: [LedgerCurrency: Int64]
+    let transactionCount: Int
+    let topCategoryID: UUID?
 }
 
 struct FinanceAttentionItem: Identifiable, Equatable {
@@ -70,181 +92,75 @@ struct MetricsSnapshot {
         selectedCurrency: LedgerCurrency,
         selectedCategoryID: UUID?
     ) -> MetricsSnapshot {
-        var filteredTransactions: [LedgerTransaction] = []
-        var income: Int64 = 0
-        var expenses: Int64 = 0
-        var activityCounts: [TransactionKind: Int] = [:]
-        var categoryTotals: [UUID?: (title: String, amount: Int64, count: Int)] = [:]
-        var accountTotals: [UUID: (amount: Int64, transactionCount: Int)] = [:]
-        var spendingByCurrency: [LedgerCurrency: Int64] = [:]
-
-        for transaction in index.sortedTransactions {
-            let matchesCategory = transaction.kind == .expense
-                ? index.transactionMatchesCategory(
-                    transaction,
-                    selectedCategoryID: selectedCategoryID
-                )
-                : index.categoryMatches(
-                    transaction.categoryID,
-                    selectedCategoryID: selectedCategoryID
-                )
-            let categoryIncluded = transaction.kind == .expense
-                ? index.transactionCategoryIncludedInTotals(
-                    transaction,
-                    selectedCategoryID: selectedCategoryID
-                )
-                : index.categoryIncludedInTotals(transaction.categoryID)
-            let hasIncludedAccount = transaction.kind == .expense
-                || index.transactionHasIncludedAccount(transaction)
-            guard interval.contains(transaction.date),
-                  matchesCategory,
-                  categoryIncluded,
-                  hasIncludedAccount else {
-                continue
-            }
-
-            filteredTransactions.append(transaction)
-            activityCounts[transaction.kind, default: 0] += 1
-
-            switch transaction.kind {
-            case .income:
-                income += index.movementTotal(
-                    transaction.inflows,
-                    currency: selectedCurrency,
-                    exchangeRate: transaction.exchangeRate
-                )
-            case .expense:
-                let categoryAmounts = index.expenseAmountsByCategory(transaction, currency: selectedCurrency)
-                    .filter { index.categoryMatches($0.key, selectedCategoryID: selectedCategoryID) }
-                let amount = max(categoryAmounts.reduce(0) { $0 + $1.value }, 0)
-                expenses += amount
-                var amountsByTopLevelCategory: [UUID?: Int64] = [:]
-                for (categoryID, categoryAmount) in categoryAmounts {
-                    let groupID = index.topLevelCategoryID(for: categoryID)
-                    amountsByTopLevelCategory[groupID, default: 0] += categoryAmount
-                }
-                for (groupID, categoryAmount) in amountsByTopLevelCategory where categoryAmount != 0 {
-                    let current = categoryTotals[groupID]
-                        ?? (index.categoryName(for: groupID), 0, 0)
-                    categoryTotals[groupID] = (
-                        current.title,
-                        current.amount + categoryAmount,
-                        current.count + 1
-                    )
-                }
-
-                var accountNetAmounts: [UUID: Int64] = [:]
-                for movement in transaction.outflows {
-                    guard index.categoryMatches(
-                            transaction.categoryID(for: movement),
-                            selectedCategoryID: selectedCategoryID
-                          ),
-                          index.categoryIncludedInTotals(transaction.categoryID(for: movement)),
-                          index.includesInTotals(accountID: movement.accountID),
-                          let converted = financeConvertedMinorUnits(
-                              movement.money,
-                              to: selectedCurrency,
-                              using: transaction.exchangeRate
-                          ) else {
-                        continue
-                    }
-                    accountNetAmounts[movement.accountID, default: 0] += converted
-                    spendingByCurrency[movement.money.currency, default: 0] += converted
-                }
-                let refundCategoryID = transaction.categoryID
-                    ?? transaction.outflows.first.flatMap { transaction.categoryID(for: $0) }
-                for movement in transaction.inflows {
-                    guard index.categoryMatches(
-                            movement.categoryID ?? refundCategoryID,
-                            selectedCategoryID: selectedCategoryID
-                          ),
-                          index.categoryIncludedInTotals(movement.categoryID ?? refundCategoryID),
-                          index.includesInTotals(accountID: movement.accountID),
-                          let converted = financeConvertedMinorUnits(
-                              movement.money,
-                              to: selectedCurrency,
-                              using: transaction.exchangeRate
-                          ) else {
-                        continue
-                    }
-                    accountNetAmounts[movement.accountID, default: 0] -= converted
-                    spendingByCurrency[movement.money.currency, default: 0] -= converted
-                }
-
-                for (accountID, amount) in accountNetAmounts where amount > 0 {
-                    guard index.account(with: accountID) != nil else { continue }
-                    let current = accountTotals[accountID]
-                        ?? (amount: 0, transactionCount: 0)
-                    accountTotals[accountID] = (
-                        current.amount + amount,
-                        current.transactionCount + 1
-                    )
-                }
-            case .transfer:
-                break
-            }
-        }
-
-        let categories = categoryTotals
-            .map { categoryID, value in
-                (
-                    categoryID: categoryID,
-                    title: value.title,
-                    amount: value.amount,
-                    count: value.count
-                )
-            }
-            .sorted { lhs, rhs in
-                if lhs.amount != rhs.amount { return lhs.amount > rhs.amount }
-                if lhs.title != rhs.title { return lhs.title < rhs.title }
-                return (lhs.categoryID?.uuidString ?? "") < (rhs.categoryID?.uuidString ?? "")
-            }
-            .map { value in
-                MetricsCategorySnapshot(
-                    id: "\(value.categoryID?.uuidString ?? "uncategorized")-\(selectedCurrency.rawValue)",
-                    categoryID: value.categoryID,
-                    title: value.title,
-                    currency: selectedCurrency,
-                    amount: value.amount,
-                    count: value.count
-                )
-            }
-
-        let accounts = accountTotals
-            .compactMap { accountID, value -> (accountID: UUID, title: String, amount: Int64, count: Int)? in
-                guard let account = index.account(with: accountID) else { return nil }
-                return (
-                    accountID: accountID,
-                    title: account.name,
-                    amount: value.amount,
-                    count: value.transactionCount
-                )
-            }
-            .sorted { lhs, rhs in
-                if lhs.amount != rhs.amount { return lhs.amount > rhs.amount }
-                if lhs.title != rhs.title { return lhs.title < rhs.title }
-                return lhs.accountID.uuidString < rhs.accountID.uuidString
-            }
-            .map { value in
-                MetricsAccountSnapshot(
-                    id: "\(value.accountID.uuidString)-\(selectedCurrency.rawValue)",
-                    accountID: value.accountID,
-                    title: value.title,
-                    currency: selectedCurrency,
-                    amount: value.amount,
-                    count: value.count
-                )
-            }
-
-        return MetricsSnapshot(
-            filteredTransactions: filteredTransactions,
-            income: income,
-            expenses: expenses,
-            activityCounts: activityCounts,
-            categories: categories,
-            accounts: accounts,
-            spendingByCurrency: spendingByCurrency
+        let shared = LedgerSnapshotsEngine.shared.computeMetricsSnapshot(
+            transactions: sharedSnapshotTransactions(index),
+            accounts: sharedSnapshotAccounts(index),
+            categoriesById: sharedSnapshotCategories(index),
+            startEpochMillis: interval.start.timeIntervalSince1970 * 1_000,
+            endEpochMillis: interval.end.timeIntervalSince1970 * 1_000,
+            targetCurrency: selectedCurrency.rawValue,
+            selectedCategoryId: selectedCategoryID?.uuidString,
+            balanceAdjustmentOverride: sharedBalanceAdjustmentOverride(index)
         )
+        return MetricsSnapshot(
+            filteredTransactions: Self.filteredTransactions(index.sortedTransactions, ids: shared.filteredTransactionIds),
+            income: shared.incomeMinorUnits.int64Value,
+            expenses: shared.expensesMinorUnits.int64Value,
+            activityCounts: Self.activityCounts(shared.activityCounts),
+            categories: Self.categorySnapshots(shared.categorySnapshots, currency: selectedCurrency),
+            accounts: Self.accountSnapshots(shared.accountSnapshots, currency: selectedCurrency),
+            spendingByCurrency: Self.spendingTotals(shared.spendingByCurrency)
+        )
+    }
+
+    private static func filteredTransactions(_ transactions: [LedgerTransaction], ids: [String]) -> [LedgerTransaction] {
+        let includedIDs = Set(ids)
+        return transactions.filter { includedIDs.contains($0.id.uuidString) }
+    }
+
+    private static func activityCounts(_ items: [SnapshotCount]) -> [TransactionKind: Int] {
+        Dictionary(uniqueKeysWithValues: items.compactMap { item in
+            TransactionKind(rawValue: item.key).map { ($0, Int(item.count.int64Value)) }
+        })
+    }
+
+    private static func categorySnapshots(
+        _ items: [SnapshotCategoryMetric],
+        currency: LedgerCurrency
+    ) -> [MetricsCategorySnapshot] {
+        items.map { item in
+            MetricsCategorySnapshot(
+                id: "\(item.categoryId ?? "uncategorized")-\(currency.rawValue)",
+                categoryID: item.categoryId.flatMap { UUID(uuidString: $0) },
+                title: item.title,
+                currency: currency,
+                amount: item.amountMinorUnits.int64Value,
+                count: Int(item.count.int64Value)
+            )
+        }
+    }
+
+    private static func accountSnapshots(
+        _ items: [SnapshotAccountMetric],
+        currency: LedgerCurrency
+    ) -> [MetricsAccountSnapshot] {
+        items.compactMap { item in
+            guard let accountID = UUID(uuidString: item.accountId) else { return nil }
+            return MetricsAccountSnapshot(
+                id: "\(item.accountId)-\(currency.rawValue)",
+                accountID: accountID,
+                title: item.title,
+                currency: currency,
+                amount: item.amountMinorUnits.int64Value,
+                count: Int(item.count.int64Value)
+            )
+        }
+    }
+
+    private static func spendingTotals(_ items: [SnapshotCurrencyTotal]) -> [LedgerCurrency: Int64] {
+        Dictionary(uniqueKeysWithValues: items.compactMap { item in
+            LedgerCurrency(rawValue: item.currency).map { ($0, item.amountMinorUnits.int64Value) }
+        })
     }
 
     static func subcategoryBreakdown(
@@ -309,6 +225,81 @@ struct MetricsSnapshot {
                 )
             }
     }
+}
+
+private func sharedSnapshotTransactions(_ index: LedgerIndex) -> [SnapshotTransaction] {
+    index.sortedTransactions.map { transaction in
+        let refundCategoryID = transaction.categoryID ?? transaction.outflows.first.flatMap { transaction.categoryID(for: $0) }
+        let outflows = transaction.outflows.map { sharedSnapshotMovement($0, categoryID: transaction.categoryID(for: $0), index: index) }
+        let inflows = transaction.inflows.map { movement in
+            sharedSnapshotMovement(movement, categoryID: movement.categoryID ?? refundCategoryID, index: index)
+        }
+        return SnapshotTransaction(
+            id: transaction.id.uuidString,
+            kind: transaction.kind.rawValue,
+            dateEpochMillis: transaction.date.timeIntervalSince1970 * 1_000,
+            categoryId: transaction.categoryID?.uuidString,
+            outflows: outflows,
+            inflows: inflows,
+            exchangeRate: sharedSnapshotRate(transaction.exchangeRate),
+            refundCategoryId: refundCategoryID?.uuidString
+        )
+    }
+}
+
+private func sharedSnapshotMovement(
+    _ movement: MoneyMovement,
+    categoryID: UUID?,
+    index: LedgerIndex
+) -> AnalyticsMovement {
+    AnalyticsMovement(
+        accountId: movement.accountID.uuidString,
+        currency: movement.money.currency.rawValue,
+        minorUnits: KotlinLong(longLong: movement.money.minorUnits),
+        includeInTotals: index.includesInTotals(accountID: movement.accountID),
+        categoryId: categoryID?.uuidString
+    )
+}
+
+private func sharedSnapshotAccounts(_ index: LedgerIndex) -> [SnapshotAccount] {
+    index.accountsByID.values.map { SnapshotAccount(id: $0.id.uuidString, name: $0.name) }
+}
+
+private func sharedSnapshotCategories(_ index: LedgerIndex) -> [String: CategoryNode] {
+    Dictionary(uniqueKeysWithValues: index.categoriesByID.values.map { category in
+        (category.id.uuidString, CategoryNode(
+            id: category.id.uuidString,
+            name: category.name,
+            parentId: category.parentID?.uuidString,
+            includeInTotals: category.includeInTotals,
+            isArchived: category.isArchived
+        ))
+    })
+}
+
+private func sharedBalanceAdjustmentOverride(_ index: LedgerIndex) -> KotlinBoolean? {
+    let categories = Array(index.categoriesByID.values)
+    let legacyAdjustmentIncluded = categories.contains { category in
+        category.parentID == nil
+            && category.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                .localizedCaseInsensitiveCompare("Modified Bal.") == .orderedSame
+            && index.categoryIncludedInTotals(category.id)
+    }
+    if legacyAdjustmentIncluded { return KotlinBoolean(bool: true) }
+    if let adjustment = categories.first(where: { $0.id == LedgerCategory.balanceAdjustmentID }) {
+        let included = index.categoryIncludedInTotals(adjustment.id)
+        if included != adjustment.includeInTotals { return KotlinBoolean(bool: included) }
+    }
+    return nil
+}
+
+private func sharedSnapshotRate(_ rate: ExchangeRate?) -> ExchangeRateSpec? {
+    guard let rate else { return nil }
+    return ExchangeRateSpec(
+        baseCurrency: rate.baseCurrency.rawValue,
+        quoteCurrency: rate.quoteCurrency.rawValue,
+        quoteUnitsPerBaseUnit: NSDecimalNumber(decimal: rate.quoteUnitsPerBaseUnit).stringValue
+    )
 }
 
 struct BudgetTotal: Identifiable {
@@ -417,129 +408,109 @@ struct DashboardSnapshot {
                 }
                 return lhs.note.localizedCaseInsensitiveCompare(rhs.note) == .orderedAscending
             }
-        let horizon = calendar.date(byAdding: .day, value: 30, to: date) ?? date
-        var scheduledEntryCounts: [LedgerCurrency: Int] = [:]
-        var scheduledChangesByDate: [Date: [LedgerCurrency: Int64]] = [:]
-        for schedule in upcomingSchedules where schedule.nextRunDate <= horizon {
-            let occurrences = schedule.occurrences(through: horizon, calendar: calendar)
-                .filter { $0 >= date }
-            guard !occurrences.isEmpty else { continue }
-
-            var changes: [LedgerCurrency: Int64] = [:]
-            for (movements, sign) in [(schedule.inflows, Int64(1)), (schedule.outflows, Int64(-1))] {
-                for movement in movements {
-                    guard index.includesInTotals(accountID: movement.accountID),
-                          let account = index.account(with: movement.accountID),
-                          let amount = financeConvertedMinorUnits(
-                              movement.money, to: account.currency, using: schedule.exchangeRate
-                          ) else { continue }
-                    changes[account.currency, default: 0] += sign * amount
-                }
-            }
-            for (currency, change) in changes {
-                scheduledEntryCounts[currency, default: 0] += occurrences.count
-                for occurrence in occurrences {
-                    scheduledChangesByDate[occurrence, default: [:]][currency, default: 0] += change
-                }
-            }
-        }
-
+        let scheduleProjection = makeScheduledProjections(
+            schedules: upcomingSchedules,
+            index: index,
+            date: date,
+            calendar: calendar
+        )
         let availableBalances = Dictionary(uniqueKeysWithValues: LedgerCurrency.allCases.map {
             ($0, index.availableBalance(for: $0))
         })
-        var scheduledChanges: [LedgerCurrency: Int64] = [:]
-        var firstProjectedShortfalls: [LedgerCurrency: Date] = [:]
-        for (occurrence, changes) in scheduledChangesByDate.sorted(by: { $0.key < $1.key }) {
-            for (currency, change) in changes {
-                let totalChange = scheduledChanges[currency, default: 0] + change
-                scheduledChanges[currency] = totalChange
-                if firstProjectedShortfalls[currency] == nil,
-                   (availableBalances[currency]?.minorUnits ?? 0) + totalChange < 0 {
-                    firstProjectedShortfalls[currency] = occurrence
-                }
-            }
-        }
 
-        let month = calendar.dateInterval(of: .month, for: date)
-        var categoryCounts: [UUID: Int] = [:]
-        var monthIncome: [LedgerCurrency: Int64] = [:]
-        var monthTransactionCount = 0
-        #if canImport(LedgerShared)
-        var flows: [CashFlowMovement] = []
-        #endif
-        for transaction in index.sortedTransactions where month.map({
-            transaction.date >= $0.start && transaction.date < $0.end
-        }) == true {
-            monthTransactionCount += 1
-            #if canImport(LedgerShared)
-            for currency in LedgerCurrency.allCases {
-                let amount: Int64
-                switch transaction.kind {
-                case .expense:
-                    amount = index.expenseAmountsByCategory(transaction, currency: currency).values.reduce(0, +)
-                case .income, .transfer:
-                    amount = index.movementTotal(transaction.inflows, currency: currency, exchangeRate: transaction.exchangeRate)
-                }
-                flows.append(CashFlowMovement(
-                    currency: currency.rawValue, minorUnits: amount, isOutflow: transaction.kind == .expense,
-                    isTransfer: transaction.kind == .transfer, includeInTotals: true
-                ))
-            }
-            #else
-            if transaction.kind == .income {
-                for currency in LedgerCurrency.allCases {
-                    monthIncome[currency, default: 0] += index.movementTotal(
-                        transaction.inflows, currency: currency, exchangeRate: transaction.exchangeRate
-                    )
-                }
-            }
-            #endif
-            guard transaction.kind == .expense,
-                  index.transactionCategoryIncludedInTotals(transaction) else {
-                continue
-            }
-            for categoryID in Set(index.categoryIDs(for: transaction).compactMap { $0 }) {
-                categoryCounts[categoryID, default: 0] += 1
-            }
-        }
-
-        #if canImport(LedgerShared)
-        let summaries = LedgerSummary.shared.cashFlowByCurrency(movements: flows)
-        var monthExpenses: [LedgerCurrency: Int64] = [:]
-        for currency in LedgerCurrency.allCases {
-            if let summary = summaries[currency.rawValue] as? CurrencyCashFlow {
-                if summary.incomeMinorUnits != 0 { monthIncome[currency] = summary.incomeMinorUnits }
-                if summary.expenseMinorUnits != 0 { monthExpenses[currency] = summary.expenseMinorUnits }
-            }
-        }
-        #else
-        let monthExpenses = index.monthlyExpenseTotals(for: date, calendar: calendar)
-        #endif
+        let monthSummary = makeMonthSummary(index: index, date: date, calendar: calendar)
+        let budgetResult = makeBudgetSummaryResult(data: data, index: index, date: date, calendar: calendar)
+        let dueThrough = calendar.date(byAdding: .day, value: 7, to: date) ?? date
+        let attentionCounts = LedgerSnapshotsEngine.shared.computeAttentionCounts(
+            transactions: sharedSnapshotTransactions(index),
+            schedules: sharedScheduleStatuses(data),
+            budgets: budgetResult.metrics,
+            nowEpochMillis: date.timeIntervalSince1970 * 1_000,
+            dueThroughEpochMillis: dueThrough.timeIntervalSince1970 * 1_000
+        )
         return DashboardSnapshot(
-            attentionItems: attentionItems,
+            attentionItems: applyingSharedAttentionCounts(attentionItems, counts: attentionCounts),
             availableBalances: availableBalances,
             activeAccounts: activeAccounts,
             includedAccountCount: includedAccountCount,
             excludedAccountCount: activeAccounts.count - includedAccountCount,
-            monthIncome: monthIncome,
-            monthExpenses: monthExpenses,
-            monthTransactionCount: monthTransactionCount,
-            topCategoryID: categoryCounts.max { lhs, rhs in
-                if lhs.value != rhs.value { return lhs.value < rhs.value }
-                return (index.categoryPath(for: lhs.key)) > (index.categoryPath(for: rhs.key))
-            }?.key,
+            monthIncome: monthSummary.income,
+            monthExpenses: monthSummary.expenses,
+            monthTransactionCount: monthSummary.transactionCount,
+            topCategoryID: monthSummary.topCategoryID,
             recentTransactions: index.sortedTransactions,
             upcomingSchedules: upcomingSchedules,
-            scheduledEntryCounts: scheduledEntryCounts,
-            scheduledChanges: scheduledChanges,
-            firstProjectedShortfalls: firstProjectedShortfalls,
-            budgetSummaries: makeBudgetSummaries(
-                data: data,
-                index: index,
-                date: date,
-                calendar: calendar
-            )
+            scheduledEntryCounts: scheduleProjection.entryCounts,
+            scheduledChanges: scheduleProjection.changes,
+            firstProjectedShortfalls: scheduleProjection.shortfalls,
+            budgetSummaries: budgetResult.snapshots
         )
+    }
+
+    private static func makeMonthSummary(
+        index: LedgerIndex,
+        date: Date,
+        calendar: Calendar
+    ) -> DashboardMonthSummary {
+        let month = calendar.dateInterval(of: .month, for: date)
+        let activity = makeMonthActivity(index: index, month: month)
+        let summaries = LedgerSummary.shared.cashFlowByCurrency(movements: activity.flows)
+        var income: [LedgerCurrency: Int64] = [:]
+        var expenses: [LedgerCurrency: Int64] = [:]
+        for currency in LedgerCurrency.allCases {
+            guard let flow = summaries[currency.rawValue] as? CurrencyCashFlow else { continue }
+            if flow.incomeMinorUnits.int64Value != 0 { income[currency] = flow.incomeMinorUnits.int64Value }
+            if flow.expenseMinorUnits.int64Value != 0 { expenses[currency] = flow.expenseMinorUnits.int64Value }
+        }
+        let topCategoryID = activity.categoryCounts.max { lhs, rhs in
+            lhs.value == rhs.value
+                ? index.categoryPath(for: lhs.key) > index.categoryPath(for: rhs.key)
+                : lhs.value < rhs.value
+        }?.key
+        return DashboardMonthSummary(
+            income: income,
+            expenses: expenses,
+            transactionCount: activity.transactionCount,
+            topCategoryID: topCategoryID
+        )
+    }
+
+    private static func makeMonthActivity(
+        index: LedgerIndex,
+        month: DateInterval?
+    ) -> DashboardMonthActivity {
+        var count = 0
+        var categories: [UUID: Int] = [:]
+        var flows: [CashFlowMovement] = []
+        for transaction in index.sortedTransactions where month.map({
+            transaction.date >= $0.start && transaction.date < $0.end
+        }) == true {
+            count += 1
+            flows += monthCashFlowMovements(transaction, index: index)
+            guard transaction.kind == .expense, index.transactionCategoryIncludedInTotals(transaction) else { continue }
+            for id in Set(index.categoryIDs(for: transaction).compactMap { $0 }) {
+                categories[id, default: 0] += 1
+            }
+        }
+        return DashboardMonthActivity(transactionCount: count, categoryCounts: categories, flows: flows)
+    }
+
+    private static func monthCashFlowMovements(
+        _ transaction: LedgerTransaction,
+        index: LedgerIndex
+    ) -> [CashFlowMovement] {
+        LedgerCurrency.allCases.map { currency in
+            let amount = transaction.kind == .expense
+                ? index.expenseAmountsByCategory(transaction, currency: currency).values.reduce(0, +)
+                : index.movementTotal(transaction.inflows, currency: currency, exchangeRate: transaction.exchangeRate)
+            return CashFlowMovement(
+                currency: currency.rawValue,
+                minorUnits: KotlinLong(longLong: amount),
+                isOutflow: transaction.kind == .expense,
+                isTransfer: transaction.kind == .transfer,
+                includeInTotals: true
+            )
+        }
     }
 
     static func makeBudgetSummaries(
@@ -548,48 +519,154 @@ struct DashboardSnapshot {
         date: Date = .now,
         calendar: Calendar = .current
     ) -> [DashboardBudgetSnapshot] {
-        data.budgets.map { budget in
-            let monthInterval = calendar.dateInterval(of: .month, for: date)
-                ?? DateInterval(start: date, duration: 0)
-            let spent = index.budgetSpent(
-                budget,
-                interval: monthInterval,
-                calendar: calendar
+        makeBudgetSummaryResult(data: data, index: index, date: date, calendar: calendar).snapshots
+    }
+
+    private static func makeBudgetSummaryResult(
+        data: FinanceData,
+        index: LedgerIndex,
+        date: Date,
+        calendar: Calendar
+    ) -> DashboardBudgetSummaryResult {
+        let interval = calendar.dateInterval(of: .month, for: date) ?? DateInterval(start: date, duration: 0)
+        let dayCount = calendar.range(of: .day, in: .month, for: date)?.count ?? 30
+        let elapsedDay = calendar.component(.day, from: date)
+        var snapshots: [DashboardBudgetSnapshot] = []
+        var metrics: [BudgetSummaryMetrics] = []
+        for budget in data.budgets {
+            let spent = index.budgetSpent(budget, interval: interval, calendar: calendar)
+            let allowance = financeBudgetAllowance(budget, in: data, interval: interval, using: index, calendar: calendar)
+            let shared = LedgerSnapshotsEngine.shared.computeBudgetSummaryMetrics(
+                spentMinorUnits: spent.minorUnits,
+                allowanceMinorUnits: allowance.minorUnits,
+                elapsedDay: Int64(elapsedDay),
+                daysInMonth: Int64(dayCount)
             )
-            let allowance = financeBudgetAllowance(
-                budget,
-                in: data,
-                interval: monthInterval,
-                using: index,
-                calendar: calendar
+            metrics.append(shared)
+            snapshots.append(makeBudgetSnapshot(budget, index: index, spent: spent, allowance: allowance, metrics: shared))
+        }
+        return DashboardBudgetSummaryResult(snapshots: snapshots, metrics: metrics)
+    }
+
+    private static func makeBudgetSnapshot(
+        _ budget: LedgerBudget,
+        index: LedgerIndex,
+        spent: Money,
+        allowance: Money,
+        metrics: BudgetSummaryMetrics
+    ) -> DashboardBudgetSnapshot {
+        DashboardBudgetSnapshot(
+            budget: budget,
+            categoryPath: index.categoryPath(for: budget.categoryID),
+            spent: spent,
+            allowance: allowance,
+            projected: Money(currency: budget.currency, minorUnits: metrics.projectedMinorUnits.int64Value),
+            remaining: metrics.remainingMinorUnits.int64Value,
+            ratio: metrics.ratio,
+            isOver: metrics.isOverBudget,
+            isProjectedOver: metrics.isProjectedOverBudget,
+            percentUsed: Int(metrics.percentUsed.int64Value),
+            daysLeft: Int(metrics.daysLeft.int64Value)
+        )
+    }
+
+    private static func makeScheduledProjections(
+        schedules: [ScheduledTransaction],
+        index: LedgerIndex,
+        date: Date,
+        calendar: Calendar
+    ) -> DashboardScheduleProjection {
+        let horizon = calendar.date(byAdding: .day, value: 30, to: date) ?? date
+        let changes = schedules.flatMap {
+            scheduleChanges($0, through: horizon, from: date, index: index, calendar: calendar)
+        }
+        let balances = LedgerCurrency.allCases.map { currency in
+            SnapshotCurrencyTotal(
+                currency: currency.rawValue,
+                amountMinorUnits: KotlinLong(longLong: index.availableBalance(for: currency).minorUnits)
             )
-            let calendarDayCount = calendar.range(of: .day, in: .month, for: date)?.count ?? 30
-            let elapsedDay = calendar.component(.day, from: date)
-            let progressThroughMonth = min(
-                max(Double(elapsedDay) / Double(max(calendarDayCount, 1)), 0.01),
-                1
+        }
+        let result = LedgerSnapshotsEngine.shared.computeScheduledProjections(changes: changes, availableBalances: balances)
+        return DashboardScheduleProjection(
+            entryCounts: Dictionary(uniqueKeysWithValues: result.totalsByCurrency.compactMap { item in
+                LedgerCurrency(rawValue: item.currency).map { ($0, Int(item.entryCount.int64Value)) }
+            }),
+            changes: Dictionary(uniqueKeysWithValues: result.totalsByCurrency.compactMap { item in
+                LedgerCurrency(rawValue: item.currency).map { ($0, item.amountMinorUnits.int64Value) }
+            }),
+            shortfalls: Dictionary(uniqueKeysWithValues: result.firstProjectedShortfalls.compactMap { item in
+                LedgerCurrency(rawValue: item.currency).map { ($0, Date(timeIntervalSince1970: item.dateEpochMillis / 1_000)) }
+            })
+        )
+    }
+
+    private static func scheduleChanges(
+        _ schedule: ScheduledTransaction,
+        through horizon: Date,
+        from date: Date,
+        index: LedgerIndex,
+        calendar: Calendar
+    ) -> [ScheduledProjectionChange] {
+        let occurrences = schedule.occurrences(through: horizon, calendar: calendar).filter { $0 >= date }
+        guard !occurrences.isEmpty else { return [] }
+        var changes: [LedgerCurrency: Int64] = [:]
+        for (movements, sign) in [(schedule.inflows, Int64(1)), (schedule.outflows, Int64(-1))] {
+            for movement in movements {
+                guard index.includesInTotals(accountID: movement.accountID),
+                      let account = index.account(with: movement.accountID),
+                      let amount = financeConvertedMinorUnits(
+                          movement.money,
+                          to: account.currency,
+                          using: schedule.exchangeRate
+                      ) else { continue }
+                changes[account.currency, default: 0] += sign * amount
+            }
+        }
+        return occurrences.flatMap { occurrence in
+            changes.map { currency, amount in
+                ScheduledProjectionChange(
+                    dateEpochMillis: occurrence.timeIntervalSince1970 * 1_000,
+                    currency: currency.rawValue,
+                    amountMinorUnits: KotlinLong(longLong: amount)
+                )
+            }
+        }
+    }
+
+    private static func sharedScheduleStatuses(_ data: FinanceData) -> [SnapshotScheduleStatus] {
+        data.scheduledTransactions.map { schedule in
+            SnapshotScheduleStatus(
+                nextRunEpochMillis: schedule.nextRunDate.timeIntervalSince1970 * 1_000,
+                isEnabled: schedule.isEnabled,
+                frequency: schedule.frequency.rawValue,
+                hasRun: schedule.lastRunDate != nil,
+                hasSkipped: schedule.lastSkippedDate != nil
             )
-            let projected = Int64(
-                (Double(spent.minorUnits) / progressThroughMonth).rounded()
-            )
-            let remaining = allowance.minorUnits - spent.minorUnits
-            return DashboardBudgetSnapshot(
-                budget: budget,
-                categoryPath: index.categoryPath(for: budget.categoryID),
-                spent: spent,
-                allowance: allowance,
-                projected: Money(currency: budget.currency, minorUnits: projected),
-                remaining: remaining,
-                ratio: min(
-                    Double(spent.minorUnits) / Double(max(allowance.minorUnits, 1)),
-                    1
-                ),
-                isOver: spent.minorUnits > allowance.minorUnits,
-                isProjectedOver: projected > allowance.minorUnits,
-                percentUsed: Int(
-                    (Double(spent.minorUnits) / Double(max(allowance.minorUnits, 1)) * 100).rounded()
-                ),
-                daysLeft: max(calendarDayCount - elapsedDay, 0)
+        }
+    }
+
+    private static func applyingSharedAttentionCounts(
+        _ items: [FinanceAttentionItem],
+        counts: SnapshotAttentionCounts
+    ) -> [FinanceAttentionItem] {
+        items.compactMap { item in
+            let count: Int64
+            switch item.id {
+            case "uncategorized-expenses": count = counts.uncategorizedExpenses.int64Value
+            case "missing-exchange-rates": count = counts.transfersNeedingReview.int64Value
+            case "paused-scheduled-transactions": count = counts.pausedOverdueSchedules.int64Value
+            case "over-budget": count = counts.projectedOverLimitBudgets.int64Value
+            default: return item
+            }
+            guard count > 0 else { return nil }
+            return FinanceAttentionItem(
+                id: item.id,
+                title: item.title,
+                detail: item.detail,
+                systemImage: item.systemImage,
+                severity: item.severity,
+                count: Int(count),
+                destination: item.destination
             )
         }
     }

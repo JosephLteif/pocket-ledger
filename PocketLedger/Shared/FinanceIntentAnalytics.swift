@@ -1,6 +1,7 @@
 import AppIntents
 import CoreSpotlight
 import Foundation
+import LedgerShared
 
 let financeIntentSearchIndexName = "PocketLedger.AppIntents"
 
@@ -164,10 +165,7 @@ struct FinanceTransactionEntity: IndexedEntity, Hashable, Sendable {
     }
 
     func matchesSearch(_ query: String) -> Bool {
-        [note, kind, category, amount, accountNames]
-            .contains { $0.localizedCaseInsensitiveContains(query) }
-            || date.formatted(date: .abbreviated, time: .omitted)
-                .localizedCaseInsensitiveContains(query)
+        LedgerSearch.shared.matches(query: query, fields: financeIntentSearchFields(for: self))
     }
 
     var attributeSet: CSSearchableItemAttributeSet {
@@ -213,7 +211,17 @@ struct FinanceTransactionQuery: EntityStringQuery, Sendable {
             return try await suggestedEntities()
         }
 
-        return allEntities().filter { $0.matchesSearch(query) }
+        let entities = allEntities()
+        let candidates = entities.map {
+            IntentSearchCandidate(
+                id: $0.id.uuidString,
+                entityType: "transaction",
+                fields: financeIntentSearchFields(for: $0)
+            )
+        }
+        let ranked = LedgerIntentQueries.shared.rankSearchResults(query: query, candidates: candidates, limit: 25)
+        let entitiesByID = Dictionary(uniqueKeysWithValues: entities.map { ($0.id.uuidString, $0) })
+        return ranked.compactMap { entitiesByID[$0.id] }
     }
 
     private func allEntities() -> [FinanceTransactionEntity] {
@@ -606,77 +614,130 @@ private func financeSpendingSummary(
     categoryID: UUID?,
     accountID: UUID?
 ) -> String {
-    let categoryScope = categoryID.map { financeCategoryScope(for: $0, in: data.categories) }
-    let matchingTransactions = data.transactions.filter { transaction in
-        guard transaction.kind == .expense,
-              financeTransaction(
-                  transaction,
-                  matches: period,
-                  categoryID: categoryID,
-                  accountID: accountID,
-                  in: data
-              ),
-              financeCategoryIncludedInTotals(transaction.categoryID, in: data.categories) else {
-            return false
-        }
-
-        return transaction.outflows.contains { movement in
-            (accountID != nil && movement.accountID == accountID)
-                || (accountID == nil && data.accounts.first(where: { $0.id == movement.accountID })?.includeInTotals != false)
-        }
+    let accountsByID = Dictionary(uniqueKeysWithValues: data.accounts.map { ($0.id, $0) })
+    let transactions = data.transactions.filter {
+        $0.kind == .expense && financeTransaction($0, matches: period, categoryID: nil, accountID: accountID, in: data)
     }
-
-    var totals: [LedgerCurrency: Int64] = [:]
-    var categoryCounts: [String: Int] = [:]
-    var expenseCount = 0
-
-    for transaction in matchingTransactions {
-        let outflows = transaction.outflows.filter { movement in
-            (accountID != nil && movement.accountID == accountID)
-                || (accountID == nil && data.accounts.first(where: { $0.id == movement.accountID })?.includeInTotals != false)
-        }
-        guard !outflows.isEmpty else { continue }
-
-        expenseCount += 1
-        for movement in outflows {
-            totals[movement.money.currency, default: 0] += movement.money.minorUnits
-        }
-
-        let categoryName: String
-        if let transactionCategoryID = transaction.categoryID,
-           categoryScope?.contains(transactionCategoryID) != false {
-            categoryName = financeCategoryPath(for: transactionCategoryID, in: data.categories)
-        } else {
-            categoryName = "Uncategorized"
-        }
-        categoryCounts[categoryName, default: 0] += 1
+    let sharedTransactions = transactions.map {
+        financeIntentAnalyticsTransaction($0, accountsByID: accountsByID, selectedAccountID: accountID)
     }
+    let summary = LedgerIntentQueries.shared.spendingSummary(
+        transactions: sharedTransactions,
+        currencies: LedgerCurrency.allCases.map(\.rawValue),
+        categoriesById: financeIntentCategoryNodes(data.categories),
+        selectedCategoryId: categoryID?.uuidString,
+        topN: 3
+    )
+    return financeIntentSpendingSummaryText(summary, data: data, period: period, categoryID: categoryID, accountID: accountID)
+}
 
+private func financeIntentSpendingSummaryText(
+    _ summary: IntentSpendingSummary,
+    data: FinanceData,
+    period: FinanceDateRange,
+    categoryID: UUID?,
+    accountID: UUID?
+) -> String {
     let periodText = period.displayName.lowercased()
-    let categoryText = categoryID.flatMap { financeCategoryPath(for: $0, in: data.categories) }
-    let accountText = accountID.flatMap { accountID in data.accounts.first(where: { $0.id == accountID })?.name }
-    let scope = [
-        categoryText.map { "on \($0)" },
-        accountText.map { "from \($0)" }
-    ]
-    .compactMap { $0 }
-    .joined(separator: " ")
-    let scopeText = scope.isEmpty ? "" : " \(scope)"
+    let scopeText = financeIntentSpendingScopeText(data: data, categoryID: categoryID, accountID: accountID)
 
-    guard expenseCount > 0 else {
+    guard summary.expenseCount > 0 else {
         return "No expenses were found \(periodText)\(scopeText)."
     }
 
-    let totalText = LedgerCurrency.allCases.compactMap { currency -> String? in
-        guard let minorUnits = totals[currency], minorUnits != 0 else { return nil }
+    guard summary.currencyTotals.allSatisfy({ $0.minorUnits != nil }) else {
+        return "Spending totals could not be calculated because an amount overflowed."
+    }
+    let totalText = financeIntentCurrencyTotalsText(summary.currencyTotals)
+    let expenseLabel = summary.expenseCount == 1 ? "expense" : "expenses"
+    var result = "\(period.displayName): \(summary.expenseCount) \(expenseLabel)\(scopeText), totaling \(totalText)."
+    let highlights = financeIntentCategoryBreakdownText(summary.topCategories, data: data)
+    if categoryID == nil && !highlights.isEmpty { result += " Top categories: \(highlights)." }
+    return result
+}
+
+private func financeIntentSpendingScopeText(data: FinanceData, categoryID: UUID?, accountID: UUID?) -> String {
+    let categoryText = categoryID.map { "on \(financeCategoryPath(for: $0, in: data.categories))" }
+    let accountText = accountID.flatMap { id in data.accounts.first(where: { $0.id == id }).map { "from \($0.name)" } }
+    let scope = [categoryText, accountText].compactMap { $0 }.joined(separator: " ")
+    return scope.isEmpty ? "" : " \(scope)"
+}
+
+private func financeIntentCurrencyTotalsText(_ totals: [IntentCurrencyTotal]) -> String {
+    totals.compactMap { total in
+        guard let currency = LedgerCurrency(rawValue: total.currency),
+              let minorUnits = total.minorUnits?.int64Value else { return nil }
         return Money(currency: currency, minorUnits: minorUnits).formatted
     }.joined(separator: " and ")
-    let expenseLabel = expenseCount == 1 ? "expense" : "expenses"
-    var summary = "\(period.displayName): \(expenseCount) \(expenseLabel)\(scopeText), totaling \(totalText)."
+}
 
-    if categoryID == nil, let topCategory = categoryCounts.max(by: { $0.value < $1.value }) {
-        summary += " Most common category: \(topCategory.key) (\(topCategory.value) expense\(topCategory.value == 1 ? "" : "s"))."
+private func financeIntentCategoryBreakdownText(_ categories: [IntentCategoryBreakdown], data: FinanceData) -> String {
+    categories.prefix(3).compactMap { breakdown in
+        guard let currency = LedgerCurrency(rawValue: breakdown.currency),
+              let minorUnits = breakdown.minorUnits?.int64Value else { return nil }
+        let categoryName = breakdown.categoryId.flatMap { UUID(uuidString: $0) }
+            .map { financeCategoryPath(for: $0, in: data.categories) } ?? "Uncategorized"
+        return "\(categoryName): \(Money(currency: currency, minorUnits: minorUnits).formatted)"
+    }.joined(separator: ", ")
+}
+
+private func financeIntentCategoryNodes(_ categories: [LedgerCategory]) -> [String: CategoryNode] {
+    Dictionary(uniqueKeysWithValues: categories.map { category in
+        (category.id.uuidString, CategoryNode(
+            id: category.id.uuidString,
+            name: category.name,
+            parentId: category.parentID?.uuidString,
+            includeInTotals: category.includeInTotals,
+            isArchived: category.isArchived
+        ))
+    })
+}
+
+private func financeIntentAnalyticsTransaction(
+    _ transaction: LedgerTransaction,
+    accountsByID: [UUID: Account],
+    selectedAccountID: UUID?
+) -> AnalyticsTransaction {
+    let outflows = transaction.expenseOutflows.map {
+        financeIntentAnalyticsMovement($0, categoryID: transaction.categoryID(for: $0), accountsByID: accountsByID, selectedAccountID: selectedAccountID)
     }
+    let inflows = transaction.inflows.map {
+        financeIntentAnalyticsMovement($0, categoryID: transaction.categoryID, accountsByID: accountsByID, selectedAccountID: selectedAccountID)
+    }
+    return AnalyticsTransaction(
+        isExpense: transaction.kind == .expense,
+        dateEpochMillis: transaction.date.timeIntervalSince1970 * 1_000,
+        categoryId: transaction.categoryID?.uuidString,
+        outflows: outflows,
+        inflows: inflows,
+        refundCategoryId: transaction.categoryID?.uuidString ?? transaction.expenseOutflows.first.flatMap { transaction.categoryID(for: $0)?.uuidString }
+    )
+}
 
-    return summary
+private func financeIntentAnalyticsMovement(
+    _ movement: MoneyMovement,
+    categoryID: UUID?,
+    accountsByID: [UUID: Account],
+    selectedAccountID: UUID?
+) -> AnalyticsMovement {
+    let includeInTotals = selectedAccountID.map { $0 == movement.accountID }
+        ?? (accountsByID[movement.accountID]?.includeInTotals != false)
+    return AnalyticsMovement(
+        accountId: movement.accountID.uuidString,
+        currency: movement.money.currency.rawValue,
+        minorUnits: movement.money.minorUnits,
+        includeInTotals: includeInTotals,
+        categoryId: categoryID?.uuidString
+    )
+}
+
+func financeIntentSearchFields(for entity: FinanceTransactionEntity) -> [String] {
+    [
+        entity.note,
+        entity.kind,
+        entity.category,
+        entity.amount,
+        entity.accountNames,
+        entity.date.formatted(date: .abbreviated, time: .omitted)
+    ]
 }

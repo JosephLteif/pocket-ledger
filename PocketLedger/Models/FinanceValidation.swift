@@ -1,7 +1,5 @@
 import Foundation
-#if canImport(LedgerShared)
 import LedgerShared
-#endif
 
 enum FinanceTransactionValidationError: LocalizedError, Equatable {
     case noMovements
@@ -53,6 +51,262 @@ enum FinanceTransactionValidationError: LocalizedError, Equatable {
     }
 }
 
+private func validationMoney(_ money: Money) -> ValidationMoney {
+    ValidationMoney(currency: money.currency.rawValue, minorUnits: money.minorUnits)
+}
+
+private func validationRate(_ rate: ExchangeRate?) -> ExchangeRateSpec? {
+    guard let rate else { return nil }
+    return ExchangeRateSpec(
+        baseCurrency: rate.baseCurrency.rawValue,
+        quoteCurrency: rate.quoteCurrency.rawValue,
+        quoteUnitsPerBaseUnit: NSDecimalNumber(decimal: rate.quoteUnitsPerBaseUnit).stringValue
+    )
+}
+
+private func validationKind(_ kind: TransactionKind) -> ValidationTransactionKind {
+    switch kind {
+    case .expense: .expense
+    case .income: .income
+    case .transfer: .transfer
+    }
+}
+
+private func validationMovement(_ movement: MoneyMovement) -> ValidationMovement {
+    ValidationMovement(
+        accountId: movement.accountID.uuidString,
+        money: validationMoney(movement.money),
+        categoryId: movement.categoryID?.uuidString
+    )
+}
+
+private func validationLoanActivity(_ activity: LoanLedgerActivity?) -> ValidationLoanActivity? {
+    activity.map { $0 == .funding ? .funding : .payment }
+}
+
+private func validationFundingMethod(_ method: LoanFundingMethod?) -> ValidationLoanFundingMethod? {
+    method.map {
+        switch $0 {
+        case .cashMovement: .cashMovement
+        case .expensePaidForBorrower: .expensePaidForBorrower
+        case .expenseSplit: .expenseSplit
+        }
+    }
+}
+
+private func validationChange(_ change: ChangeAdjustment?) -> ValidationChangeAdjustment? {
+    change.map { ValidationChangeAdjustment(requested: validationMoney($0.requested), actual: validationMoney($0.actual)) }
+}
+
+private func validationAllocations(_ allocations: [LoanFundingAllocation]) -> [ValidationLoanAllocation] {
+    allocations.map { ValidationLoanAllocation(loanId: $0.loanID.uuidString, amount: validationMoney($0.amount)) }
+}
+
+private func validationTransaction(_ transaction: LedgerTransaction) -> ValidationTransaction {
+    ValidationTransaction(
+        id: transaction.id.uuidString,
+        dateEpochSeconds: transaction.date.timeIntervalSince1970,
+        kind: validationKind(transaction.kind),
+        categoryId: transaction.categoryID?.uuidString,
+        amountDue: transaction.amountDue.map(validationMoney),
+        outflows: transaction.outflows.map(validationMovement),
+        inflows: transaction.inflows.map(validationMovement),
+        exchangeRate: validationRate(transaction.exchangeRate),
+        changeAdjustment: validationChange(transaction.changeAdjustment),
+        attachmentIds: transaction.attachmentIDs.map(\.uuidString),
+        loanId: transaction.loanID?.uuidString,
+        loanPaymentId: transaction.loanPaymentID?.uuidString,
+        loanActivity: validationLoanActivity(transaction.loanActivity),
+        loanFundingMethod: validationFundingMethod(transaction.loanFundingMethod),
+        loanPrincipalAmount: transaction.loanPrincipalAmount.map(validationMoney),
+        loanFundingAllocations: validationAllocations(transaction.loanFundingAllocations)
+    )
+}
+
+private func validationMetalPricing(_ setting: MetalPriceSetting) -> ValidationMetalPricing {
+    ValidationMetalPricing(
+        metal: setting.metal.rawValue,
+        mode: setting.mode == .manual ? .manual : .automatic,
+        manualPricePerGram: setting.manualPricePerGram.map { NSDecimalNumber(decimal: $0).stringValue },
+        asOfEpochSeconds: setting.asOf.map { String($0.timeIntervalSince1970) }
+    )
+}
+
+private func validationMetalSale(_ sale: MetalSale) -> ValidationMetalSale {
+    ValidationMetalSale(
+        id: sale.id.uuidString,
+        weightGrams: NSDecimalNumber(decimal: sale.weightGrams).stringValue,
+        cost: validationMoney(sale.cost),
+        proceeds: validationMoney(sale.proceeds)
+    )
+}
+
+private func validationMetalPurchase(_ purchase: MetalPurchase) -> ValidationMetalPurchase {
+    ValidationMetalPurchase(
+        id: purchase.id.uuidString,
+        metal: purchase.metal.rawValue,
+        quantity: NSDecimalNumber(decimal: purchase.quantity).stringValue,
+        weightPerItem: NSDecimalNumber(decimal: purchase.weightPerItem).stringValue,
+        purity: NSDecimalNumber(decimal: purchase.purity).stringValue,
+        weightGrams: NSDecimalNumber(decimal: purchase.weightGrams).stringValue,
+        totalCost: validationMoney(purchase.totalCost),
+        previousOpeningBalance: purchase.previousOpeningBalance.map(validationMoney),
+        sales: purchase.sales.map(validationMetalSale)
+    )
+}
+
+private func validationTracking(_ tracking: AccountTracking) -> ValidationAssetTracking {
+    ValidationAssetTracking(
+        physicalAssetSubtype: tracking.physicalAssetSubtype?.rawValue,
+        transactionIds: Array(tracking.transactionIDs).map(\.uuidString),
+        metalPricing: tracking.metalPricing.map(validationMetalPricing),
+        metalPurchases: tracking.metalPurchases.map(validationMetalPurchase),
+        investmentEntries: tracking.investmentEntries.map {
+            ValidationInvestmentEntry(id: $0.id.uuidString, amount: validationMoney($0.amount))
+        }
+    )
+}
+
+private func validationAccount(_ account: Account) -> ValidationAccount {
+    let type: ValidationAccountType
+    switch account.type {
+    case .cash: type = .cash
+    case .bankAccount: type = .bankAccount
+    case .loan: type = .loan
+    case .physicalAsset: type = .physicalAsset
+    case .investment: type = .investment
+    }
+    return ValidationAccount(
+        id: account.id.uuidString,
+        name: account.name,
+        type: type,
+        currency: account.currency.rawValue,
+        openingBalance: validationMoney(account.openingBalance),
+        includeInTotals: account.includeInTotals,
+        isArchived: account.isArchived,
+        tracking: account.tracking.map(validationTracking)
+    )
+}
+
+private func validationLoan(_ loan: Loan) -> ValidationLoan {
+    ValidationLoan(
+        id: loan.id.uuidString,
+        counterparty: loan.counterparty,
+        counterpartyContactId: loan.counterpartyContactID?.uuidString,
+        direction: loan.direction == .lent ? .lent : .borrowed,
+        currency: loan.currency.rawValue,
+        startingAmount: validationMoney(loan.startingAmount),
+        startedAtEpochSeconds: loan.startedAt.timeIntervalSince1970,
+        settlementAccountId: loan.settlementAccountID?.uuidString,
+        fundingTransactionId: loan.fundingTransactionID?.uuidString,
+        legacyAccountId: loan.legacyAccountID?.uuidString,
+        payments: loan.payments.map {
+            ValidationLoanPayment(
+                id: $0.id.uuidString,
+                dateEpochSeconds: $0.date.timeIntervalSince1970,
+                amount: validationMoney($0.amount),
+                transactionId: $0.transactionID?.uuidString,
+                settlementId: $0.settlementID?.uuidString
+            )
+        }
+    )
+}
+
+private func validationCategory(_ category: LedgerCategory) -> ValidationCategory {
+    ValidationCategory(
+        id: category.id.uuidString,
+        name: category.name,
+        parentId: category.parentID?.uuidString,
+        isArchived: category.isArchived
+    )
+}
+
+private func validationSchedule(_ schedule: ScheduledTransaction) -> ValidationSchedule {
+    ValidationSchedule(
+        id: schedule.id.uuidString,
+        recurrenceDay: Int32(schedule.recurrenceDay),
+        transaction: validationTransaction(schedule.transactionTemplate)
+    )
+}
+
+private func validationBudget(_ budget: LedgerBudget) -> ValidationBudget {
+    ValidationBudget(
+        id: budget.id.uuidString,
+        categoryId: budget.categoryID.uuidString,
+        currency: budget.currency.rawValue,
+        monthlyLimit: validationMoney(budget.monthlyLimit),
+        limitChanges: (budget.limitChanges ?? []).map { KotlinLong(longLong: $0.minorUnits) }
+    )
+}
+
+private func validationSavingsGoal(_ goal: SavingsGoal) -> ValidationSavingsGoal {
+    ValidationSavingsGoal(
+        id: goal.id.uuidString,
+        name: goal.name,
+        targetAmount: validationMoney(goal.targetAmount),
+        currentAmount: validationMoney(goal.currentAmount)
+    )
+}
+
+private func validationSnapshot(_ data: FinanceData) -> ValidationLedgerSnapshot {
+    ValidationLedgerSnapshot(
+        accounts: data.accounts.map(validationAccount),
+        categories: data.categories.map(validationCategory),
+        transactions: data.transactions.map(validationTransaction),
+        loans: data.loans.map(validationLoan),
+        loanContacts: data.loanContacts.map { ValidationLoanContact(id: $0.id.uuidString, name: $0.name) },
+        managedLegacyLoanAccountIds: data.managedLegacyLoanAccountIDs.map(\.uuidString),
+        scheduledTransactions: data.scheduledTransactions.map(validationSchedule),
+        exchangeRates: data.exchangeRates.compactMap { validationRate($0) },
+        budgets: data.budgets.map(validationBudget),
+        savingsGoals: data.savingsGoals.map(validationSavingsGoal),
+        templates: data.templates.map { ValidationTemplate(id: $0.id.uuidString, transaction: validationTransaction($0.transactionTemplate)) },
+        attachmentIds: data.attachments.map { $0.id.uuidString }
+    )
+}
+
+private func financeTransactionError(_ error: LedgerShared.TransactionValidationError) -> FinanceTransactionValidationError {
+    switch error {
+    case .noMovements: .noMovements
+    case .missingMovementAccount: .missingMovementAccount
+    case .archivedMovementAccount: .archivedMovementAccount
+    case .movementCurrencyMismatch: .movementCurrencyMismatch
+    case .nonPositiveMovement: .nonPositiveMovement
+    case .missingCategory: .missingCategory
+    case .archivedCategory: .archivedCategory
+    case .invalidAmountDue: .invalidAmountDue
+    case .invalidChange: .invalidChange
+    case .missingAttachment: .missingAttachment
+    case .sameTransferAccount: .sameTransferAccount
+    case .unbalancedTransfer: .unbalancedTransfer
+    case .missingExchangeRate: .missingExchangeRate
+    case .invalidLoanActivity: .invalidLoanActivity
+    default: .invalidLoanActivity
+    }
+}
+
+private func financeLedgerError(_ issue: ValidationLedgerIssue) -> FinanceDataValidationError {
+    switch issue.code {
+    case .duplicateIds: .duplicateIDs(issue.collection)
+    case .accountCurrencyMismatch: .accountCurrencyMismatch(issue.name)
+    case .categoryParentMissing: .categoryParentMissing(issue.name)
+    case .categoryCycle: .categoryCycle(issue.name)
+    case .invalidTransaction:
+        .invalidTransaction(index: Int(issue.index), error: financeTransactionError(issue.transactionError ?? .invalidLoanActivity))
+    case .invalidScheduledTransaction:
+        .invalidScheduledTransaction(index: Int(issue.index), error: financeTransactionError(issue.transactionError ?? .invalidLoanActivity))
+    case .invalidScheduleRule: .invalidScheduleRule(index: Int(issue.index))
+    case .invalidTemplate:
+        .invalidTemplate(index: Int(issue.index), error: financeTransactionError(issue.transactionError ?? .invalidLoanActivity))
+    case .invalidBudget: .invalidBudget(index: Int(issue.index))
+    case .invalidSavingsGoal: .invalidSavingsGoal(index: Int(issue.index))
+    case .invalidExchangeRate: .invalidExchangeRate(index: Int(issue.index))
+    case .invalidLoan: .invalidLoan(issue.name)
+    case .invalidAssetTracking: .invalidAssetTracking(issue.name)
+    default: .invalidLoan("ledger")
+    }
+}
+
 enum FinanceTransactionValidator {
     static func validate(
         _ transaction: LedgerTransaction,
@@ -60,259 +314,15 @@ enum FinanceTransactionValidator {
         allowArchivedReferences: Bool = false,
         requireDistinctTransferAccounts: Bool = false
     ) -> FinanceTransactionValidationError? {
-        let movements = transaction.outflows + transaction.inflows
-        if transaction.hasLoanActivity, !isValidLoanActivity(transaction, in: data) {
-            return .invalidLoanActivity
-        }
-        guard !movements.isEmpty || transaction.loanFundingMethod == .expensePaidForBorrower else {
-            return .noMovements
-        }
-
-        for movement in movements {
-            guard let account = data.accounts.first(where: { $0.id == movement.accountID }) else {
-                return .missingMovementAccount
-            }
-            if let categoryID = movement.categoryID {
-                guard let category = data.categories.first(where: { $0.id == categoryID }) else {
-                    return .missingCategory
-                }
-                if category.isArchived && !allowArchivedReferences {
-                    return .archivedCategory
-                }
-            }
-            if account.isArchived && !allowArchivedReferences {
-                return .archivedMovementAccount
-            }
-            if movement.money.currency != account.currency,
-               financeConvertedMinorUnits(
-                   movement.money,
-                   to: account.currency,
-                   using: transaction.exchangeRate
-               ) == nil {
-                return .missingExchangeRate
-            }
-            guard movement.money.minorUnits > 0 else {
-                return .nonPositiveMovement
-            }
-        }
-
-        switch transaction.kind {
-        case .expense:
-            guard !transaction.outflows.isEmpty else { return .noMovements }
-            if let categoryID = transaction.categoryID {
-                guard let category = data.categories.first(where: { $0.id == categoryID }) else {
-                    return .missingCategory
-                }
-                if category.isArchived && !allowArchivedReferences {
-                    return .archivedCategory
-                }
-            }
-        case .income:
-            guard !transaction.inflows.isEmpty else { return .noMovements }
-        case .transfer:
-            guard transaction.loanID != nil
-                    || (!transaction.outflows.isEmpty && !transaction.inflows.isEmpty) else {
-                return .noMovements
-            }
-        }
-
-        if let amountDue = transaction.amountDue, amountDue.minorUnits <= 0 {
-            return .invalidAmountDue
-        }
-
-        if let change = transaction.changeAdjustment {
-            guard change.requested.currency == change.actual.currency,
-                  change.requested.minorUnits >= 0,
-                  change.actual.minorUnits >= 0 else {
-                return .invalidChange
-            }
-        }
-
-        guard transaction.attachmentIDs.allSatisfy({ attachmentID in
-            data.attachments.contains { $0.id == attachmentID }
-        }) else {
-            return .missingAttachment
-        }
-
-        let currencies = Set(movements.map { $0.money.currency })
-        if transaction.kind == .transfer, transaction.loanID == nil {
-            #if canImport(LedgerShared)
-            if currencies.count == 1 {
-                let sharedTransfer = LedgerBalances.shared.sameCurrencyTransfer(
-                    outflows: transaction.outflows.map {
-                        TransferLeg(accountId: $0.accountID.uuidString, minorUnits: $0.money.minorUnits)
-                    },
-                    inflows: transaction.inflows.map {
-                        TransferLeg(accountId: $0.accountID.uuidString, minorUnits: $0.money.minorUnits)
-                    },
-                    requireDistinctAccounts: requireDistinctTransferAccounts
-                )
-                if let error = sharedTransfer.error {
-                    switch error {
-                    case .sameTransferAccount:
-                        return .sameTransferAccount
-                    case .unbalancedTransfer:
-                        return .unbalancedTransfer
-                    default:
-                        return .unbalancedTransfer
-                    }
-                }
-            } else {
-                if requireDistinctTransferAccounts,
-                   transaction.outflows.count == 1, transaction.inflows.count == 1,
-                   transaction.outflows[0].accountID == transaction.inflows[0].accountID {
-                    return .sameTransferAccount
-                }
-                if transaction.exchangeRate == nil {
-                    return .missingExchangeRate
-                }
-            }
-            #else
-            if requireDistinctTransferAccounts,
-               transaction.outflows.count == 1, transaction.inflows.count == 1,
-               transaction.outflows[0].accountID == transaction.inflows[0].accountID {
-                return .sameTransferAccount
-            }
-            if currencies.count == 1 {
-                let outflowTotal = transaction.outflows.reduce(Int64.zero) { $0 + $1.money.minorUnits }
-                let inflowTotal = transaction.inflows.reduce(Int64.zero) { $0 + $1.money.minorUnits }
-                guard outflowTotal == inflowTotal else {
-                    return .unbalancedTransfer
-                }
-            } else if transaction.exchangeRate == nil {
-                return .missingExchangeRate
-            }
-            #endif
-        }
-
-        return nil
+        guard let error = LedgerValidation.shared.validateTransaction(
+            transaction: validationTransaction(transaction),
+            snapshot: validationSnapshot(data),
+            allowArchivedReferences: allowArchivedReferences,
+            requireDistinctTransferAccounts: requireDistinctTransferAccounts
+        ) else { return nil }
+        return financeTransactionError(error)
     }
 
-    private static func isValidLoanActivity(
-        _ transaction: LedgerTransaction,
-        in data: FinanceData
-    ) -> Bool {
-        if transaction.loanFundingMethod == .expenseSplit {
-            return isValidExpenseLoanSplit(transaction, in: data)
-        }
-        guard let loanID = transaction.loanID,
-              let activity = transaction.loanActivity,
-              let principalAmount = transaction.loanPrincipalAmount,
-              principalAmount.minorUnits > 0,
-              let loan = data.loans.first(where: { $0.id == loanID }),
-              principalAmount.currency == loan.currency else {
-            return false
-        }
-
-        guard transaction.kind == .transfer,
-              transaction.categoryID == nil,
-              transaction.amountDue == nil,
-              transaction.changeAdjustment == nil else {
-            return false
-        }
-        switch activity {
-        case .funding:
-            guard transaction.loanPaymentID == nil,
-                  loan.fundingTransactionID == transaction.id,
-                  transaction.date == loan.startedAt else {
-                return false
-            }
-            if transaction.loanFundingMethod == .expensePaidForBorrower {
-                return loan.direction == .borrowed
-                    && principalAmount == loan.startingAmount
-                    && loan.settlementAccountID == nil
-                    && transaction.exchangeRate == nil
-                    && transaction.outflows.isEmpty
-                    && transaction.inflows.isEmpty
-            }
-
-            guard transaction.outflows.count + transaction.inflows.count == 1,
-                  let movement = (transaction.outflows + transaction.inflows).first,
-                  let movementAccount = data.accounts.first(where: { $0.id == movement.accountID }),
-                  movementAccount.type == .cash || movementAccount.type == .bankAccount,
-                  financeConvertedMinorUnits(
-                      movement.money,
-                      to: loan.currency,
-                      using: transaction.exchangeRate
-                  ) == principalAmount.minorUnits,
-                  loan.settlementAccountID == movement.accountID else {
-                return false
-            }
-            return loan.direction == .lent
-                ? !transaction.outflows.isEmpty
-                : !transaction.inflows.isEmpty
-        case .payment:
-            guard transaction.loanFundingMethod == nil,
-                  transaction.outflows.count + transaction.inflows.count == 1,
-                  let movement = (transaction.outflows + transaction.inflows).first,
-                  let movementAccount = data.accounts.first(where: { $0.id == movement.accountID }),
-                  movementAccount.type == .cash || movementAccount.type == .bankAccount,
-                  financeConvertedMinorUnits(
-                      movement.money,
-                      to: loan.currency,
-                      using: transaction.exchangeRate
-                  ) == principalAmount.minorUnits,
-                  let paymentID = transaction.loanPaymentID,
-                  let payment = loan.payments.first(where: { $0.id == paymentID }),
-                  payment.transactionID == transaction.id,
-                  payment.date == transaction.date,
-                  payment.amount == principalAmount else {
-                return false
-            }
-            return loan.direction == .lent
-                ? !transaction.inflows.isEmpty
-                : !transaction.outflows.isEmpty
-        }
-    }
-
-    private static func isValidExpenseLoanSplit(
-        _ transaction: LedgerTransaction,
-        in data: FinanceData
-    ) -> Bool {
-        let allocations = transaction.expenseLoanAllocations
-        guard transaction.kind == .expense,
-              transaction.loanActivity == .funding,
-              transaction.loanPaymentID == nil,
-              !allocations.isEmpty,
-              Set(allocations.map(\.loanID)).count == allocations.count,
-              transaction.outflows.count == 1,
-              let payment = transaction.outflows.first,
-              let account = data.accounts.first(where: { $0.id == payment.accountID }),
-              account.type == .cash || account.type == .bankAccount else {
-            return false
-        }
-
-        if transaction.loanFundingAllocations.isEmpty {
-            guard allocations.count == 1,
-                  transaction.loanID == allocations[0].loanID,
-                  transaction.loanPrincipalAmount == allocations[0].amount else {
-                return false
-            }
-        } else if transaction.loanID != nil || transaction.loanPrincipalAmount != nil {
-            return false
-        }
-
-        guard financeExpenseSplitRemainder(
-            payment: payment.money,
-            principals: allocations.map(\.amount),
-            refunds: transaction.inflows,
-            exchangeRate: transaction.exchangeRate
-        ) != nil else {
-            return false
-        }
-
-        return allocations.allSatisfy { allocation in
-            guard let loan = data.loans.first(where: { $0.id == allocation.loanID }) else {
-                return false
-            }
-            return loan.direction == .lent
-                && loan.currency == allocation.amount.currency
-                && loan.startingAmount == allocation.amount
-                && loan.startedAt == transaction.date
-                && loan.settlementAccountID == payment.accountID
-                && loan.fundingTransactionID == transaction.id
-        }
-    }
 }
 
 enum FinanceDataValidationError: LocalizedError, Equatable {
@@ -364,264 +374,11 @@ enum FinanceDataValidationError: LocalizedError, Equatable {
 
 enum FinanceDataValidator {
     static func validate(_ data: FinanceData, allowArchivedReferences: Bool = true) -> FinanceDataValidationError? {
-        if hasDuplicateIDs(data.accounts.map(\.id)) {
-            return .duplicateIDs("accounts")
-        }
-        if hasDuplicateIDs(data.categories.map(\.id)) {
-            return .duplicateIDs("categories")
-        }
-        if hasDuplicateIDs(data.transactions.map(\.id)) {
-            return .duplicateIDs("transactions")
-        }
-        if hasDuplicateIDs(data.loans.map(\.id)) {
-            return .duplicateIDs("loans")
-        }
-        if hasDuplicateIDs(data.loanContacts.map(\.id)) {
-            return .duplicateIDs("loan contacts")
-        }
-        if hasDuplicateIDs(data.loans.flatMap { $0.payments.map(\.id) }) {
-            return .duplicateIDs("loan payments")
-        }
-        if hasDuplicateIDs(data.scheduledTransactions.map(\.id)) {
-            return .duplicateIDs("scheduled transactions")
-        }
-        if hasDuplicateIDs(data.budgets.map(\.id)) {
-            return .duplicateIDs("budgets")
-        }
-        if hasDuplicateIDs(data.savingsGoals.map(\.id)) {
-            return .duplicateIDs("savings goals")
-        }
-        if hasDuplicateIDs(data.templates.map(\.id)) {
-            return .duplicateIDs("templates")
-        }
-        if hasDuplicateIDs(data.attachments.map(\.id)) {
-            return .duplicateIDs("attachments")
-        }
-
-        for account in data.accounts where account.openingBalance.currency != account.currency {
-            return .accountCurrencyMismatch(account.name)
-        }
-
-        let transactionIDs = Set(data.transactions.map(\.id))
-        var trackingIDs: Set<UUID> = []
-        for account in data.accounts {
-            guard let tracking = account.tracking else { continue }
-            let isOtherPhysicalAsset = account.type == .physicalAsset && tracking.physicalAssetSubtype == .other
-            let subtypeMatchesPurchases = tracking.physicalAssetSubtype?.metal.map { metal in
-                tracking.metalPurchases.allSatisfy { $0.metal == metal }
-            } ?? true
-            guard (isOtherPhysicalAsset && tracking.metalPurchases.isEmpty && tracking.metalPricing.isEmpty
-                    || account.type == .physicalAsset && !isOtherPhysicalAsset
-                        && tracking.investmentEntries.isEmpty && subtypeMatchesPurchases
-                    || account.type == .investment && tracking.physicalAssetSubtype == nil
-                        && tracking.metalPurchases.isEmpty),
-                  tracking.transactionIDs.isSubset(of: transactionIDs),
-                  Set(tracking.metalPricing.map(\.metal)).count == tracking.metalPricing.count else {
-                return .invalidAssetTracking(account.name)
-            }
-            for setting in tracking.metalPricing where setting.mode == .manual {
-                guard let price = setting.manualPricePerGram, !price.isNaN, price > 0,
-                      let date = setting.asOf, date.timeIntervalSince1970.isFinite else {
-                    return .invalidAssetTracking(account.name)
-                }
-            }
-            for purchase in tracking.metalPurchases {
-                guard trackingIDs.insert(purchase.id).inserted,
-                      !purchase.quantity.isNaN, purchase.quantity > 0,
-                      !purchase.weightPerItem.isNaN, purchase.weightPerItem > 0,
-                      !purchase.purity.isNaN, purchase.purity > 0, purchase.purity <= 1,
-                      !purchase.weightGrams.isNaN, purchase.weightGrams <= 1_000_000_000,
-                      purchase.totalCost.currency == account.currency, purchase.totalCost.minorUnits > 0,
-                      purchase.previousOpeningBalance == nil || purchase.previousOpeningBalance?.currency == account.currency else {
-                    return .invalidAssetTracking(account.name)
-                }
-                var remainingWeight = purchase.weightGrams
-                var remainingCost = purchase.totalCost.minorUnits
-                for sale in purchase.sales {
-                    guard trackingIDs.insert(sale.id).inserted,
-                          !sale.weightGrams.isNaN, sale.weightGrams > 0, sale.weightGrams <= remainingWeight,
-                          sale.cost.currency == account.currency, sale.cost.minorUnits >= 0,
-                          sale.cost.minorUnits <= remainingCost,
-                          sale.proceeds.currency == account.currency, sale.proceeds.minorUnits >= 0 else {
-                        return .invalidAssetTracking(account.name)
-                    }
-                    remainingWeight -= sale.weightGrams
-                    remainingCost -= sale.cost.minorUnits
-                }
-            }
-            for entry in tracking.investmentEntries {
-                guard trackingIDs.insert(entry.id).inserted, entry.amount.currency == account.currency else {
-                    return .invalidAssetTracking(account.name)
-                }
-            }
-        }
-
-        for accountID in data.managedLegacyLoanAccountIDs {
-            guard let account = data.accounts.first(where: { $0.id == accountID }),
-                  account.type == .loan,
-                  account.isArchived,
-                  !account.includeInTotals else {
-                return .invalidLoan("legacy account")
-            }
-        }
-
-        for loan in data.loans {
-            let paymentTotal = loan.payments.reduce(Int64.zero) { $0 + $1.amount.minorUnits }
-            guard !loan.counterparty.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  loan.startingAmount.currency == loan.currency,
-                  loan.startingAmount.minorUnits > 0,
-                  paymentTotal <= loan.startingAmount.minorUnits,
-                  loan.payments.allSatisfy({
-                      $0.amount.currency == loan.currency
-                          && $0.amount.minorUnits > 0
-                  }) else {
-                return .invalidLoan(loan.counterparty)
-            }
-            if let settlementAccountID = loan.settlementAccountID {
-                guard let account = data.accounts.first(where: { $0.id == settlementAccountID }),
-                      account.type == .cash || account.type == .bankAccount else {
-                    return .invalidLoan(loan.counterparty)
-                }
-            }
-            if let legacyAccountID = loan.legacyAccountID {
-                guard let account = data.accounts.first(where: { $0.id == legacyAccountID }),
-                      account.type == .loan,
-                      account.isArchived,
-                      !account.includeInTotals,
-                      data.managedLegacyLoanAccountIDs.contains(legacyAccountID),
-                      loan.fundingTransactionID == nil else {
-                    return .invalidLoan(loan.counterparty)
-                }
-            } else if loan.fundingTransactionID == nil {
-                return .invalidLoan(loan.counterparty)
-            }
-            guard loan.payments.allSatisfy({ payment in
-                guard let transactionID = payment.transactionID else {
-                    return payment.settlementID != nil
-                }
-                return data.transactions.contains(where: {
-                    $0.id == transactionID
-                        && $0.loanID == loan.id
-                        && $0.loanPaymentID == payment.id
-                        && $0.loanActivity == .payment
-                        && $0.loanPrincipalAmount == payment.amount
-                        && $0.date == payment.date
-                })
-            }) else {
-                return .invalidLoan(loan.counterparty)
-            }
-            if let fundingTransactionID = loan.fundingTransactionID,
-               !data.transactions.contains(where: { transaction in
-                   transaction.id == fundingTransactionID
-                       && transaction.loanActivity == .funding
-                       && (transaction.loanID == loan.id
-                           || transaction.expenseLoanAllocations.contains { $0.loanID == loan.id })
-               }) {
-                return .invalidLoan(loan.counterparty)
-            }
-        }
-
-        let settlementPayments = data.loans.flatMap { loan in
-            loan.payments.compactMap { payment in
-                payment.settlementID.map { (id: $0, loan: loan, payment: payment) }
-            }
-        }
-        for payments in Dictionary(grouping: settlementPayments, by: \.id).values {
-            guard let firstPayment = payments.first else { continue }
-            let cashPayments = payments.filter { $0.payment.transactionID != nil }
-            let offsets = payments.filter { $0.payment.isSettlementOffset }
-            let personKeys = Set(payments.map { loanCounterpartyKey(for: $0.loan, in: data) })
-            let currencies = Set(payments.map { $0.payment.amount.currency })
-            let cashDirections = Set(cashPayments.map { $0.loan.direction })
-            let lentOffset = offsets.filter { $0.loan.direction == .lent }
-                .reduce(Int64.zero) { $0 + $1.payment.amount.minorUnits }
-            let borrowedOffset = offsets.filter { $0.loan.direction == .borrowed }
-                .reduce(Int64.zero) { $0 + $1.payment.amount.minorUnits }
-            guard !cashPayments.isEmpty,
-                  personKeys.count == 1,
-                  currencies.count == 1,
-                  cashDirections.count == 1,
-                  lentOffset == borrowedOffset else {
-                return .invalidLoan(firstPayment.loan.counterparty)
-            }
-        }
-
-        let categoriesByID = Dictionary(uniqueKeysWithValues: data.categories.map { ($0.id, $0) })
-        for category in data.categories {
-            if let parentID = category.parentID,
-               categoriesByID[parentID] == nil {
-                return .categoryParentMissing(category.name)
-            }
-
-            var visited: Set<UUID> = []
-            var currentID: UUID? = category.id
-            while let id = currentID {
-                guard visited.insert(id).inserted else {
-                    return .categoryCycle(category.name)
-                }
-                currentID = categoriesByID[id]?.parentID
-            }
-        }
-
-        for (index, transaction) in data.transactions.enumerated() {
-            if let error = FinanceTransactionValidator.validate(
-                transaction,
-                in: data,
-                allowArchivedReferences: allowArchivedReferences
-            ) {
-                return .invalidTransaction(index: index, error: error)
-            }
-        }
-
-        for (index, scheduledTransaction) in data.scheduledTransactions.enumerated() {
-            if scheduledTransaction.recurrenceDay < 1 || scheduledTransaction.recurrenceDay > 31 {
-                return .invalidScheduleRule(index: index)
-            }
-            if let error = FinanceTransactionValidator.validate(
-                scheduledTransaction.transactionTemplate,
-                in: data,
-                allowArchivedReferences: allowArchivedReferences
-            ) {
-                return .invalidScheduledTransaction(index: index, error: error)
-            }
-        }
-
-        for (index, template) in data.templates.enumerated() {
-            if let error = FinanceTransactionValidator.validate(
-                template.transactionTemplate,
-                in: data,
-                allowArchivedReferences: allowArchivedReferences
-            ) {
-                return .invalidTemplate(index: index, error: error)
-            }
-        }
-
-        for (index, budget) in data.budgets.enumerated() {
-            guard data.categories.contains(where: { $0.id == budget.categoryID }),
-                  budget.monthlyLimit.currency == budget.currency,
-                  budget.monthlyLimit.minorUnits > 0,
-                  (budget.limitChanges ?? []).allSatisfy({ $0.minorUnits > 0 }) else {
-                return .invalidBudget(index: index)
-            }
-        }
-
-        for (index, goal) in data.savingsGoals.enumerated() {
-            guard !goal.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  goal.targetAmount.minorUnits > 0,
-                  goal.currentAmount.minorUnits >= 0,
-                  goal.targetAmount.currency == goal.currentAmount.currency else {
-                return .invalidSavingsGoal(index: index)
-            }
-        }
-
-        for (index, rate) in data.exchangeRates.enumerated() {
-            guard rate.baseCurrency != rate.quoteCurrency,
-                  rate.quoteUnitsPerBaseUnit > 0 else {
-                return .invalidExchangeRate(index: index)
-            }
-        }
-
-        return nil
+        guard let issue = LedgerValidation.shared.validateLedger(
+            snapshot: validationSnapshot(data),
+            allowArchivedReferences: allowArchivedReferences
+        ) else { return nil }
+        return financeLedgerError(issue)
     }
 
     struct InvalidTransactionIssue: Identifiable, Equatable {
@@ -648,7 +405,4 @@ enum FinanceDataValidator {
         }
     }
 
-    private static func hasDuplicateIDs(_ ids: [UUID]) -> Bool {
-        Set(ids).count != ids.count
-    }
 }

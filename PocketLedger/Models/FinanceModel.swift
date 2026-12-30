@@ -1,7 +1,5 @@
 import Foundation
-#if canImport(LedgerShared)
 import LedgerShared
-#endif
 
 enum LedgerCurrency: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case usd = "USD"
@@ -141,7 +139,6 @@ struct Money: Codable, Equatable, Sendable {
     func recast(to currency: LedgerCurrency) -> Money {
         guard self.currency != currency else { return self }
 
-        #if canImport(LedgerShared)
         if let shared = LedgerMoney.shared.recast(
             minorUnits: minorUnits,
             fromCurrency: self.currency.rawValue,
@@ -149,7 +146,6 @@ struct Money: Codable, Equatable, Sendable {
         ) {
             return Money(currency: currency, minorUnits: shared.int64Value)
         }
-        #endif
         let amount = Decimal(minorUnits) / Decimal(self.currency.minorUnitScale)
         let scaled = amount * Decimal(currency.minorUnitScale)
         var rounded = Decimal()
@@ -213,24 +209,8 @@ struct Money: Codable, Equatable, Sendable {
                 return String(value)
             }.joined()
         }
-        #if canImport(LedgerShared)
         return LedgerMoney.shared.parseMinorUnits(text: normalized, currency: currency.rawValue)
             .map { Money(currency: currency, minorUnits: $0.int64Value) }
-        #else
-        let parts = normalized.components(separatedBy: ".")
-        let fraction = parts.count == 2 ? parts[1] : ""
-        let whole = parts[0]
-        let digits = whole.dropFirst(whole.hasPrefix("-") || whole.hasPrefix("+") ? 1 : 0)
-        let units: Int64?
-        if parts.count <= 2, !digits.isEmpty, digits.allSatisfy(\.isNumber),
-           parts.count == 1 || !fraction.isEmpty, fraction.count <= currency.fractionDigits,
-           fraction.allSatisfy(\.isNumber) {
-            units = Int64(whole + fraction + String(repeating: "0", count: currency.fractionDigits - fraction.count))
-        } else {
-            units = nil
-        }
-        return units.map { Money(currency: currency, minorUnits: $0) }
-        #endif
     }
 }
 
@@ -561,7 +541,6 @@ enum ScheduleFrequency: String, Codable, CaseIterable, Identifiable, Hashable, S
         monthlyDay: Int? = nil,
         monthlyRule: ScheduleMonthlyRule = .dayOfMonth
     ) -> Date? {
-        #if canImport(LedgerShared)
         if calendar.identifier == .gregorian, calendar.component(.year, from: date) >= 1583 {
             let frequency: RecurrenceFrequency = switch self {
             case .once: .once
@@ -589,7 +568,6 @@ enum ScheduleFrequency: String, Codable, CaseIterable, Identifiable, Hashable, S
             components.day = Int(shared.day)
             return calendar.date(from: components)
         }
-        #endif
         return nextLocalDate(after: date, calendar: calendar, monthlyDay: monthlyDay, monthlyRule: monthlyRule)
     }
 
@@ -1470,7 +1448,6 @@ struct LedgerBudget: Identifiable, Codable, Equatable {
 
     func allowance(for interval: DateInterval, calendar: Calendar, spent: (DateInterval) -> Money) -> Money {
         var month = rollover ? calendar.dateInterval(of: .month, for: startedAt ?? interval.start) : nil
-        #if canImport(LedgerShared)
         func monthKey(_ date: Date) -> Int32 {
             Int32(calendar.component(.year, from: date) * 100 + calendar.component(.month, from: date))
         }
@@ -1499,7 +1476,6 @@ struct LedgerBudget: Identifiable, Codable, Equatable {
                 return Money(currency: currency, minorUnits: shared.allowance)
             }
         }
-        #endif
         let monthlyLimit = limit(for: interval.start, calendar: calendar)
         var carry = Int64.zero
         while let period = month, period.start < interval.start {
@@ -1571,7 +1547,6 @@ func financeConvertedMinorUnits(
     guard money.currency != currency else { return money.minorUnits }
     guard let exchangeRate, exchangeRate.quoteUnitsPerBaseUnit > 0 else { return nil }
 
-    #if canImport(LedgerShared)
     let rateString = NSDecimalNumber(decimal: exchangeRate.quoteUnitsPerBaseUnit).stringValue
     return LedgerConversion.shared.convertMinorUnits(
         minorUnits: money.minorUnits,
@@ -1583,24 +1558,6 @@ func financeConvertedMinorUnits(
             quoteUnitsPerBaseUnit: rateString
         )
     )?.int64Value
-    #else
-    let sourceUnits = Decimal(money.minorUnits) / Decimal(money.currency.minorUnitScale)
-    let targetUnits: Decimal
-    if money.currency == exchangeRate.baseCurrency,
-       currency == exchangeRate.quoteCurrency {
-        targetUnits = sourceUnits * exchangeRate.quoteUnitsPerBaseUnit
-    } else if money.currency == exchangeRate.quoteCurrency,
-              currency == exchangeRate.baseCurrency {
-        targetUnits = sourceUnits / exchangeRate.quoteUnitsPerBaseUnit
-    } else {
-        return nil
-    }
-
-    var rounded = Decimal()
-    var scaled = targetUnits * Decimal(currency.minorUnitScale)
-    NSDecimalRound(&rounded, &scaled, 0, .plain)
-    return NSDecimalNumber(decimal: rounded).int64Value
-    #endif
 }
 
 func financeExpenseSplitRemainder(

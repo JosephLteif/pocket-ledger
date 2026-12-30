@@ -1,4 +1,5 @@
 import Foundation
+import LedgerShared
 
 enum FinanceTransactionDefaults {
     static func primaryAccount(
@@ -8,21 +9,33 @@ enum FinanceTransactionDefaults {
         rememberedAccountID: UUID?,
         preferredCurrency: LedgerCurrency?
     ) -> Account? {
-        if let id = sourceAccountID ?? scheduledAccountID,
-           let account = accounts.first(where: { $0.id == id }) {
-            return account
-        }
-        if let rememberedAccountID,
-           let account = accounts.first(where: {
-               $0.id == rememberedAccountID
-                   && !$0.isArchived
-                   && (preferredCurrency == nil || $0.currency == preferredCurrency)
-           }) {
-            return account
-        }
-        return accounts.first { account in
-            !account.isArchived && (preferredCurrency == nil || account.currency == preferredCurrency)
-        }
+        let candidates = sharedAccounts(accounts)
+        guard let accountID = LedgerStoreReducers.shared.defaultAccountId(
+            sourceAccountId: sourceAccountID?.uuidString,
+            scheduledAccountId: scheduledAccountID?.uuidString,
+            rememberedAccountId: rememberedAccountID?.uuidString,
+            preferredCurrency: preferredCurrency?.rawValue,
+            accounts: candidates
+        ) else { return nil }
+        let resolvedCurrency = defaultCurrency(
+            accountID: UUID(uuidString: accountID),
+            fallbackCurrency: preferredCurrency,
+            in: accounts
+        )
+        return accounts.first { $0.id.uuidString == accountID && $0.currency == resolvedCurrency }
+    }
+
+    static func defaultCurrency(
+        accountID: UUID?,
+        fallbackCurrency: LedgerCurrency?,
+        in accounts: [Account]
+    ) -> LedgerCurrency? {
+        let rawCurrency = LedgerStoreReducers.shared.defaultCurrency(
+            accountId: accountID?.uuidString,
+            fallbackCurrency: fallbackCurrency?.rawValue,
+            accounts: sharedAccounts(accounts)
+        )
+        return rawCurrency.flatMap(LedgerCurrency.init(rawValue:))
     }
 
     static func categoryID(
@@ -31,10 +44,28 @@ enum FinanceTransactionDefaults {
         rememberedCategoryID: UUID?,
         activeCategories: [LedgerCategory]
     ) -> UUID? {
-        if let sourceTransaction { return sourceTransaction.categoryID }
-        if let scheduledTransaction { return scheduledTransaction.categoryID }
-        return rememberedCategoryID.flatMap { id in activeCategories.first(where: { $0.id == id })?.id }
-            ?? activeCategories.first(where: { $0.parentID != nil })?.id
-            ?? activeCategories.first?.id
+        let categories = activeCategories.map {
+            CategoryNode(
+                id: $0.id.uuidString,
+                name: $0.name,
+                parentId: $0.parentID?.uuidString,
+                includeInTotals: $0.includeInTotals,
+                isArchived: $0.isArchived
+            )
+        }
+        return LedgerStoreReducers.shared.defaultCategoryId(
+            sourceTransactionPresent: sourceTransaction != nil,
+            sourceCategoryId: sourceTransaction?.categoryID?.uuidString,
+            scheduledTransactionPresent: scheduledTransaction != nil,
+            scheduledCategoryId: scheduledTransaction?.categoryID?.uuidString,
+            rememberedCategoryId: rememberedCategoryID?.uuidString,
+            activeCategories: categories
+        ).flatMap(UUID.init(uuidString:))
+    }
+
+    private static func sharedAccounts(_ accounts: [Account]) -> [TransactionDefaultAccount] {
+        accounts.map {
+            TransactionDefaultAccount(id: $0.id.uuidString, currency: $0.currency.rawValue, isArchived: $0.isArchived)
+        }
     }
 }

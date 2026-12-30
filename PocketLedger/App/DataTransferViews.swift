@@ -350,6 +350,33 @@ struct DataTransferView: View {
         .accessibilityElement(children: .combine)
     }
 
+    @ViewBuilder
+    private func invalidTransactionRow(_ issue: FinanceDataValidator.InvalidTransactionIssue) -> some View {
+        Button {
+            inspectingIssue = issue
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Transaction #\(issue.index + 1)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(PocketLedgerTheme.textPrimary)
+                    Spacer()
+                    Text(issue.transaction.date.formatted(date: .abbreviated, time: .omitted))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Text(issue.transaction.note.isEmpty ? issue.transaction.kind.displayName : issue.transaction.note)
+                    .font(.subheadline)
+                    .foregroundStyle(PocketLedgerTheme.textPrimary)
+                    .lineLimit(1)
+                Text(issue.error.localizedDescription)
+                    .font(.caption)
+                    .foregroundStyle(PocketLedgerTheme.warning)
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
     private var errorPresented: Binding<Bool> {
         Binding(
             get: { errorMessage != nil },
@@ -653,29 +680,7 @@ private struct BackupRestoreView: View {
                 if !invalidTransactions.isEmpty {
                     Section {
                         ForEach(invalidTransactions) { issue in
-                            Button {
-                                inspectingIssue = issue
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Text("Transaction #\(issue.index + 1)")
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(PocketLedgerTheme.textPrimary)
-                                        Spacer()
-                                        Text(issue.transaction.date.formatted(date: .abbreviated, time: .omitted))
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Text(issue.transaction.note.isEmpty ? issue.transaction.kind.displayName : issue.transaction.note)
-                                        .font(.subheadline)
-                                        .foregroundStyle(PocketLedgerTheme.textPrimary)
-                                        .lineLimit(1)
-                                    Text(issue.error.localizedDescription)
-                                        .font(.caption)
-                                        .foregroundStyle(PocketLedgerTheme.expense)
-                                }
-                                .padding(.vertical, 2)
-                            }
+                            invalidTransactionRow(issue)
                         }
                     } header: {
                         Text("Invalid transactions (\(invalidTransactions.count))")
@@ -686,7 +691,7 @@ private struct BackupRestoreView: View {
                     Section("Validation issue") {
                         Text(validationError.localizedDescription)
                             .font(.footnote)
-                            .foregroundStyle(PocketLedgerTheme.expense)
+                            .foregroundStyle(PocketLedgerTheme.warning)
                     }
                 }
 
@@ -737,6 +742,33 @@ private struct BackupRestoreView: View {
             } message: {
                 Text(errorMessage ?? "")
             }
+        }
+    }
+
+    @ViewBuilder
+    private func invalidTransactionRow(_ issue: FinanceDataValidator.InvalidTransactionIssue) -> some View {
+        Button {
+            inspectingIssue = issue
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Transaction #\(issue.index + 1)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(PocketLedgerTheme.textPrimary)
+                    Spacer()
+                    Text(issue.transaction.date.formatted(date: .abbreviated, time: .omitted))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Text(issue.transaction.note.isEmpty ? issue.transaction.kind.displayName : issue.transaction.note)
+                    .font(.subheadline)
+                    .foregroundStyle(PocketLedgerTheme.textPrimary)
+                    .lineLimit(1)
+                Text(issue.error.localizedDescription)
+                    .font(.caption)
+                    .foregroundStyle(PocketLedgerTheme.warning)
+            }
+            .padding(.vertical, 2)
         }
     }
 
@@ -844,7 +876,7 @@ private struct BackupTransactionRepairView: View {
                 Section("Status") {
                     if let currentError {
                         Label(currentError.localizedDescription, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(PocketLedgerTheme.expense)
+                            .foregroundStyle(PocketLedgerTheme.warning)
                             .font(.footnote)
                     } else {
                         Label("Transaction is valid and ready to save.", systemImage: "checkmark.circle.fill")

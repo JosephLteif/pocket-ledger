@@ -271,6 +271,49 @@ fun TransactionEditorSheet(
         if (isDirty && !busy) confirmDiscard = true else dismiss()
     }
 
+    val performSave: () -> Unit = {
+        val trimmedNote = note.trim()
+        val dateMillis = if (editingEntry != null && selectedDate == epochMillisToLocalDate(editingEntry.createdAt)) {
+            editingEntry.createdAt
+        } else if (selectedDate == java.time.LocalDate.now()) {
+            System.currentTimeMillis()
+        } else {
+            localDateToEpochMillis(selectedDate)
+        }
+        when {
+            editingEntry != null -> onSaveEntry(
+                editingEntry,
+                requireNotNull(fromAccount),
+                kind == TxKind.EXPENSE,
+                requireNotNull(minor),
+                trimmedNote,
+                categoryId,
+                dateMillis,
+                emptyList(),
+            )
+            kind == TxKind.TRANSFER -> {
+                val value = requireNotNull(minor)
+                val source = requireNotNull(fromAccount)
+                val destination = requireNotNull(toAccount)
+                val toMinor = if (source.currency == destination.currency) value else requireNotNull(convertedToMinor)
+                onSaveTransfer(source, destination, value, toMinor, trimmedNote, dateMillis)
+            }
+            isScheduled -> onSaveSchedule(requireNotNull(fromAccount), kind == TxKind.EXPENSE, requireNotNull(minor), trimmedNote, frequency.code, categoryId)
+            isSplit || parsedReturnedLegs.isNotEmpty() || parsedExpenseLoans.isNotEmpty() -> {
+                val mainLeg = SplitLegInput(requireNotNull(fromAccount), requireNotNull(minor), kind == TxKind.EXPENSE, categoryId)
+                val allLegs = listOf(mainLeg) + parsedExtraLegs + parsedReturnedLegs
+                onSaveSplitTransaction(
+                    allLegs,
+                    trimmedNote.ifBlank { if (parsedReturnedLegs.isNotEmpty()) "Purchase with change" else "" },
+                    dateMillis,
+                    pendingReceipts,
+                    parsedExpenseLoans,
+                )
+            }
+            else -> onSaveEntry(null, requireNotNull(fromAccount), kind == TxKind.EXPENSE, requireNotNull(minor), trimmedNote, categoryId, dateMillis, pendingReceipts)
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = requestClose,
         sheetState = sheetState,
@@ -280,60 +323,26 @@ fun TransactionEditorSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .imePadding(),
         ) {
-            SheetHeaderRow(
-                title = if (isEditing) "Edit transaction" else "New transaction",
-                canSave = valid && !busy,
-                busy = busy,
-                onCancel = requestClose,
-                onSave = {
-                    val trimmedNote = note.trim()
-                    val dateMillis = if (editingEntry != null && selectedDate == epochMillisToLocalDate(editingEntry.createdAt)) {
-                        editingEntry.createdAt
-                    } else if (selectedDate == java.time.LocalDate.now()) {
-                        System.currentTimeMillis()
-                    } else {
-                        localDateToEpochMillis(selectedDate)
-                    }
-                    when {
-                        editingEntry != null -> onSaveEntry(
-                            editingEntry,
-                            requireNotNull(fromAccount),
-                            kind == TxKind.EXPENSE,
-                            requireNotNull(minor),
-                            trimmedNote,
-                            categoryId,
-                            dateMillis,
-                            emptyList(),
-                        )
-                        kind == TxKind.TRANSFER -> {
-                            val value = requireNotNull(minor)
-                            val source = requireNotNull(fromAccount)
-                            val destination = requireNotNull(toAccount)
-                            val toMinor = if (source.currency == destination.currency) value else requireNotNull(convertedToMinor)
-                            onSaveTransfer(source, destination, value, toMinor, trimmedNote, dateMillis)
-                        }
-                        isScheduled -> onSaveSchedule(requireNotNull(fromAccount), kind == TxKind.EXPENSE, requireNotNull(minor), trimmedNote, frequency.code, categoryId)
-                        isSplit || parsedReturnedLegs.isNotEmpty() || parsedExpenseLoans.isNotEmpty() -> {
-                            val mainLeg = SplitLegInput(requireNotNull(fromAccount), requireNotNull(minor), kind == TxKind.EXPENSE, categoryId)
-                            val allLegs = listOf(mainLeg) + parsedExtraLegs + parsedReturnedLegs
-                            onSaveSplitTransaction(
-                                allLegs,
-                                trimmedNote.ifBlank { if (parsedReturnedLegs.isNotEmpty()) "Purchase with change" else "" },
-                                dateMillis,
-                                pendingReceipts,
-                                parsedExpenseLoans,
-                            )
-                        }
-                        else -> onSaveEntry(null, requireNotNull(fromAccount), kind == TxKind.EXPENSE, requireNotNull(minor), trimmedNote, categoryId, dateMillis, pendingReceipts)
-                    }
-                },
-            )
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                SheetHeaderRow(
+                    title = if (isEditing) "Edit transaction" else "New transaction",
+                    canSave = valid && !busy,
+                    busy = busy,
+                    onCancel = requestClose,
+                    onSave = performSave,
+                )
+            }
+            HorizontalDivider(color = colors.divider)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
             TypeSelectorRow(
                 isEditing = isEditing,
                 selected = kind,
@@ -542,7 +551,29 @@ fun TransactionEditorSheet(
                 }
             }
 
-            if (kind != TxKind.TRANSFER && !isSplit && minor != null && minor > 0L && fromAccount != null) {
+            if (error != null) {
+                Text(error, color = colors.expense, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp))
+            }
+            Button(
+                modifier = Modifier.fillMaxWidth(),
+                enabled = valid && !busy,
+                onClick = performSave,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.accent,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            ) {
+                Text(
+                    when {
+                        busy -> "Saving…"
+                        isScheduled -> "Save schedule"
+                        isEditing -> "Save changes"
+                        else -> "Save"
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            if (editingEntry != null && !editingEntry.isTransfer && editingEntry.loanId == null && editingEntry.savingsGoalId == null && editingEntry.assetTradeId == null && minor != null && minor > 0L && fromAccount != null) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         modifier = Modifier.weight(1f),
@@ -551,19 +582,14 @@ fun TransactionEditorSheet(
                     ) {
                         Text(if (templateSavedNotice) "Saved as template" else "Save as template")
                     }
-                    if (editingEntry != null && !editingEntry.isTransfer && editingEntry.loanId == null && editingEntry.savingsGoalId == null && editingEntry.assetTradeId == null) {
-                        OutlinedButton(
-                            modifier = Modifier.weight(1f),
-                            enabled = !busy,
-                            onClick = { onDuplicateEntry(editingEntry) },
-                        ) {
-                            Text("Duplicate")
-                        }
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        enabled = !busy,
+                        onClick = { onDuplicateEntry(editingEntry) },
+                    ) {
+                        Text("Duplicate")
                     }
                 }
-            }
-            if (error != null) {
-                Text(error, color = colors.expense, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp))
             }
             if (editingEntry != null) {
                 TextButton(
@@ -573,6 +599,7 @@ fun TransactionEditorSheet(
                 ) {
                     Text("Delete transaction", color = colors.expense, fontWeight = FontWeight.SemiBold)
                 }
+            }
             }
         }
     }

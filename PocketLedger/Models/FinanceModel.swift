@@ -139,22 +139,12 @@ struct Money: Codable, Equatable, Sendable {
     func recast(to currency: LedgerCurrency) -> Money {
         guard self.currency != currency else { return self }
 
-        if let shared = LedgerMoney.shared.recast(
+        let minor = LedgerMoney.shared.recast(
             minorUnits: minorUnits,
             fromCurrency: self.currency.rawValue,
             toCurrency: currency.rawValue
-        ) {
-            return Money(currency: currency, minorUnits: shared.int64Value)
-        }
-        let amount = Decimal(minorUnits) / Decimal(self.currency.minorUnitScale)
-        let scaled = amount * Decimal(currency.minorUnitScale)
-        var rounded = Decimal()
-        var value = scaled
-        NSDecimalRound(&rounded, &value, 0, .plain)
-        return Money(
-            currency: currency,
-            minorUnits: NSDecimalNumber(decimal: rounded).int64Value
-        )
+        )?.int64Value ?? minorUnits
+        return Money(currency: currency, minorUnits: minor)
     }
 
     func compactFormatted(locale: Locale = .current) -> String {
@@ -541,69 +531,33 @@ enum ScheduleFrequency: String, Codable, CaseIterable, Identifiable, Hashable, S
         monthlyDay: Int? = nil,
         monthlyRule: ScheduleMonthlyRule = .dayOfMonth
     ) -> Date? {
-        if calendar.identifier == .gregorian, calendar.component(.year, from: date) >= 1583 {
-            let frequency: RecurrenceFrequency = switch self {
-            case .once: .once
-            case .daily: .daily
-            case .weekly: .weekly
-            case .monthly: .monthly
-            case .yearly: .yearly
-            }
-            let start = CalendarDate(
-                year: Int32(calendar.component(.year, from: date)),
-                month: Int32(calendar.component(.month, from: date)),
-                day: Int32(calendar.component(.day, from: date))
-            )
-            guard let shared = LedgerSchedules.shared.nextDate(
-                after: start,
-                frequency: frequency,
-                monthlyDay: monthlyDay.map { KotlinInt(value: Int32(clamping: $0)) },
-                monthlyRule: monthlyRule == .lastDayOfMonth ? .lastDayOfMonth : .dayOfMonth
-            ) else {
-                return nil
-            }
-            var components = calendar.dateComponents([.hour, .minute, .second, .nanosecond], from: date)
-            components.year = Int(shared.year)
-            components.month = Int(shared.month)
-            components.day = Int(shared.day)
-            return calendar.date(from: components)
+        var gregorian = calendar.identifier == .gregorian ? calendar : Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        let frequency: RecurrenceFrequency = switch self {
+        case .once: .once
+        case .daily: .daily
+        case .weekly: .weekly
+        case .monthly: .monthly
+        case .yearly: .yearly
         }
-        return nextLocalDate(after: date, calendar: calendar, monthlyDay: monthlyDay, monthlyRule: monthlyRule)
-    }
-
-    private func nextLocalDate(
-        after date: Date, calendar: Calendar, monthlyDay: Int?, monthlyRule: ScheduleMonthlyRule
-    ) -> Date? {
-        switch self {
-        case .once:
+        let start = CalendarDate(
+            year: Int32(gregorian.component(.year, from: date)),
+            month: Int32(gregorian.component(.month, from: date)),
+            day: Int32(gregorian.component(.day, from: date))
+        )
+        guard let shared = LedgerSchedules.shared.nextDate(
+            after: start,
+            frequency: frequency,
+            monthlyDay: monthlyDay.map { KotlinInt(value: Int32(clamping: $0)) },
+            monthlyRule: monthlyRule == .lastDayOfMonth ? .lastDayOfMonth : .dayOfMonth
+        ) else {
             return nil
-        case .daily:
-            return calendar.date(byAdding: .day, value: 1, to: date)
-        case .weekly:
-            return calendar.date(byAdding: .weekOfYear, value: 1, to: date)
-        case .monthly:
-            guard let nextMonth = calendar.date(byAdding: .month, value: 1, to: date),
-                  let nextMonthInterval = calendar.dateInterval(of: .month, for: nextMonth),
-                  let followingMonth = calendar.date(byAdding: .month, value: 1, to: nextMonthInterval.start),
-                  let lastDay = calendar.date(byAdding: .day, value: -1, to: followingMonth) else {
-                return nil
-            }
-
-            let maximumDay = calendar.component(.day, from: lastDay)
-            let targetDay: Int
-            switch monthlyRule {
-            case .dayOfMonth:
-                targetDay = min(max(monthlyDay ?? calendar.component(.day, from: date), 1), maximumDay)
-            case .lastDayOfMonth:
-                targetDay = maximumDay
-            }
-
-            var components = calendar.dateComponents([.year, .month, .hour, .minute, .second, .nanosecond], from: nextMonth)
-            components.day = targetDay
-            return calendar.date(from: components)
-        case .yearly:
-            return calendar.date(byAdding: .year, value: 1, to: date)
         }
+        var components = gregorian.dateComponents([.hour, .minute, .second, .nanosecond], from: date)
+        components.year = Int(shared.year)
+        components.month = Int(shared.month)
+        components.day = Int(shared.day)
+        return gregorian.date(from: components)
     }
 }
 
@@ -1157,12 +1111,15 @@ struct Loan: Identifiable, Codable, Equatable, Sendable {
     }
 
     var outstandingAmount: Money {
-        Money(
-            currency: currency,
-            minorUnits: resolvedAt == nil
-                ? startingAmount.minorUnits - payments.reduce(Int64.zero) { $0 + $1.amount.minorUnits }
-                : 0
-        )
+        guard resolvedAt == nil else {
+            return Money(currency: currency, minorUnits: 0)
+        }
+        let settled = payments.reduce(Int64.zero) { $0 + $1.amount.minorUnits }
+        let remaining = LedgerLoans.shared.outstandingMinorUnits(
+            principalMinorUnits: startingAmount.minorUnits,
+            settledMinorUnits: settled
+        )?.int64Value ?? 0
+        return Money(currency: currency, minorUnits: remaining)
     }
 
     var isSettled: Bool { outstandingAmount.minorUnits == 0 }
@@ -1447,44 +1404,34 @@ struct LedgerBudget: Identifiable, Codable, Equatable {
     }
 
     func allowance(for interval: DateInterval, calendar: Calendar, spent: (DateInterval) -> Money) -> Money {
-        var month = rollover ? calendar.dateInterval(of: .month, for: startedAt ?? interval.start) : nil
+        var gregorian = calendar.identifier == .gregorian ? calendar : Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        let month = rollover ? gregorian.dateInterval(of: .month, for: startedAt ?? interval.start) : nil
         func monthKey(_ date: Date) -> Int32 {
-            Int32(calendar.component(.year, from: date) * 100 + calendar.component(.month, from: date))
+            Int32(gregorian.component(.year, from: date) * 100 + gregorian.component(.month, from: date))
         }
         let target = monthKey(interval.start)
         let start = min(target, monthKey(month?.start ?? interval.start))
-        if calendar.identifier == .gregorian, start >= 101, target <= 999912 {
-            var spending: [KotlinInt: KotlinLong] = [:]
-            var cursor = month
-            while let period = cursor, period.start < interval.start {
-                spending[KotlinInt(value: monthKey(period.start))] = KotlinLong(longLong: spent(period).minorUnits)
-                cursor = calendar.dateInterval(of: .month, for: period.end)
-            }
-            var changes: [KotlinInt: KotlinLong] = [:]
-            for change in limitChanges ?? [] {
-                guard let date = calendar.date(from: change.month) else { continue }
-                changes[KotlinInt(value: monthKey(date))] = KotlinLong(longLong: change.minorUnits)
-            }
-            if let shared = LedgerBudgets.shared.monthlyBudget(
-                initialLimit: self.monthlyLimit.minorUnits,
-                startMonth: start,
-                month: target,
-                rollover: rollover,
-                limitChanges: changes,
-                spending: spending
-            ) {
-                return Money(currency: currency, minorUnits: shared.allowance)
-            }
+        var spending: [KotlinInt: KotlinLong] = [:]
+        var cursor = month
+        while let period = cursor, period.start < interval.start {
+            spending[KotlinInt(value: monthKey(period.start))] = KotlinLong(longLong: spent(period).minorUnits)
+            cursor = gregorian.dateInterval(of: .month, for: period.end)
         }
-        let monthlyLimit = limit(for: interval.start, calendar: calendar)
-        var carry = Int64.zero
-        while let period = month, period.start < interval.start {
-            let limit = limit(for: period.start, calendar: calendar).minorUnits
-            let amount = spent(period).minorUnits
-            carry = max(carry + limit - amount, 0)
-            month = calendar.dateInterval(of: .month, for: period.end)
+        var changes: [KotlinInt: KotlinLong] = [:]
+        for change in limitChanges ?? [] {
+            guard let date = gregorian.date(from: change.month) else { continue }
+            changes[KotlinInt(value: monthKey(date))] = KotlinLong(longLong: change.minorUnits)
         }
-        return Money(currency: currency, minorUnits: monthlyLimit.minorUnits + carry)
+        let allowanceMinor = LedgerBudgets.shared.monthlyBudget(
+            initialLimit: self.monthlyLimit.minorUnits,
+            startMonth: start,
+            month: target,
+            rollover: rollover,
+            limitChanges: changes,
+            spending: spending
+        )?.allowance ?? limit(for: interval.start, calendar: gregorian).minorUnits
+        return Money(currency: currency, minorUnits: allowanceMinor)
     }
 }
 
@@ -1599,116 +1546,12 @@ func financeExpenseSplitRemainder(
     return Money(currency: payment.currency, minorUnits: remaining)
 }
 
-func financeNetExpenseAmount(
-    _ transaction: LedgerTransaction,
-    currency: LedgerCurrency,
-    in data: FinanceData,
-    categoryID: UUID? = nil
-) -> Int64 {
-    guard transaction.kind == .expense else { return 0 }
-    let refundCategoryID = transaction.categoryID
-        ?? transaction.outflows.first.flatMap { transaction.categoryID(for: $0) }
-
-    func includedAmount(_ movements: [MoneyMovement], isRefund: Bool) -> Int64 {
-        movements
-            .filter { movement in
-                let movementCategoryID = isRefund
-                    ? movement.categoryID ?? refundCategoryID
-                    : transaction.categoryID(for: movement)
-                return financeCategoryMatches(
-                    movementCategoryID,
-                    selectedCategoryID: categoryID,
-                    in: data.categories
-                )
-                    && financeCategoryIncludedInTotals(movementCategoryID, in: data.categories)
-            }
-            .filter { movement in
-                data.accounts.first(where: { $0.id == movement.accountID })?.includeInTotals == true
-            }
-            .compactMap { movement in
-                financeConvertedMinorUnits(
-                    movement.money,
-                    to: currency,
-                    using: transaction.exchangeRate
-                )
-            }
-            .reduce(Int64.zero, +)
-    }
-
-    return max(
-        includedAmount(transaction.expenseOutflows, isRefund: false)
-            - includedAmount(transaction.inflows, isRefund: true),
-        0
-    )
-}
-
-func financeCategoryMatches(
-    _ categoryID: UUID?,
-    selectedCategoryID: UUID?,
-    in categories: [LedgerCategory]
-) -> Bool {
-    guard let selectedCategoryID else { return true }
-    var currentID = categoryID
-    var visited: Set<UUID> = []
-
-    while let id = currentID, visited.insert(id).inserted {
-        if id == selectedCategoryID { return true }
-        currentID = categories.first(where: { $0.id == id })?.parentID
-    }
-
-    return false
-}
-
-func financeCategoryIncludedInTotals(_ categoryID: UUID?, in categories: [LedgerCategory]) -> Bool {
-    guard var currentID = categoryID else { return true }
-    var visited: Set<UUID> = []
-
-    while !visited.contains(currentID),
-          let category = categories.first(where: { $0.id == currentID }) {
-        visited.insert(currentID)
-        let categoryName = category.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if category.parentID == nil,
-           categoryName.caseInsensitiveCompare("Modified Bal.") == .orderedSame {
-            return false
-        }
-        guard category.includeInTotals else { return false }
-        guard let parentID = category.parentID else { return true }
-        currentID = parentID
-    }
-
-    return true
-}
-
 func financeBudgetSpent(
     _ budget: LedgerBudget,
     in data: FinanceData,
     interval: DateInterval? = nil
 ) -> Money {
-    let period = interval ?? (
-        Calendar.current.dateInterval(of: .month, for: .now)
-            ?? DateInterval(start: .distantPast, duration: .zero)
-    )
-    let spent = data.transactions
-        .filter { transaction in
-            transaction.kind == .expense
-                && period.contains(transaction.date)
-                && transaction.outflows.contains {
-                    financeCategoryMatches(
-                        transaction.categoryID(for: $0),
-                        selectedCategoryID: budget.categoryID,
-                        in: data.categories
-                    )
-                }
-        }
-        .reduce(Int64.zero) { total, transaction in
-            total + financeNetExpenseAmount(
-                transaction,
-                currency: budget.currency,
-                in: data,
-                categoryID: budget.categoryID
-            )
-        }
-    return Money(currency: budget.currency, minorUnits: spent)
+    financeBudgetSpent(budget, in: data, interval: interval, using: LedgerIndex(data: data))
 }
 
 func financeBudgetAllowance(
@@ -1716,14 +1559,7 @@ func financeBudgetAllowance(
     in data: FinanceData,
     interval: DateInterval? = nil
 ) -> Money {
-    let calendar = Calendar.current
-    let currentMonth = interval ?? (
-        calendar.dateInterval(of: .month, for: .now)
-            ?? DateInterval(start: .distantPast, duration: .zero)
-    )
-    return budget.allowance(for: currentMonth, calendar: calendar) { period in
-        financeBudgetSpent(budget, in: data, interval: period)
-    }
+    financeBudgetAllowance(budget, in: data, interval: interval, using: LedgerIndex(data: data))
 }
 
 struct LedgerTemplate: Identifiable, Codable, Equatable {

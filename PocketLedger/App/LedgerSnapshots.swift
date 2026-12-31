@@ -513,6 +513,23 @@ struct DashboardSnapshot {
         }
     }
 
+    static func computeAttentionCounts(
+        data: FinanceData,
+        index: LedgerIndex,
+        date: Date = .now,
+        calendar: Calendar = .current
+    ) -> SnapshotAttentionCounts {
+        let budgetResult = makeBudgetSummaryResult(data: data, index: index, date: date, calendar: calendar)
+        let dueThrough = calendar.date(byAdding: .day, value: 7, to: date) ?? date
+        return LedgerSnapshotsEngine.shared.computeAttentionCounts(
+            transactions: sharedSnapshotTransactions(index),
+            schedules: sharedScheduleStatuses(data),
+            budgets: budgetResult.metrics,
+            nowEpochMillis: date.timeIntervalSince1970 * 1_000,
+            dueThroughEpochMillis: dueThrough.timeIntervalSince1970 * 1_000
+        )
+    }
+
     static func makeBudgetSummaries(
         data: FinanceData,
         index: LedgerIndex,

@@ -1,6 +1,7 @@
 import AppIntents
 import CoreSpotlight
 import Foundation
+import LedgerShared
 
 struct FinanceAccountEntity: IndexedEntity, Hashable, Sendable {
     let id: UUID
@@ -331,42 +332,18 @@ enum FinanceIntentCurrency: String, AppEnum, CaseIterable, Hashable, Sendable {
 }
 
 func financeCategoryPath(for categoryID: UUID, in categories: [LedgerCategory]) -> String {
-    var names: [String] = []
-    var currentID: UUID? = categoryID
-    var visited: Set<UUID> = []
-
-    while let id = currentID,
-          !visited.contains(id),
-          let category = categories.first(where: { $0.id == id }) {
-        visited.insert(id)
-        names.insert(category.name, at: 0)
-        currentID = category.parentID
-    }
-
-    return names.isEmpty ? "Uncategorized" : names.joined(separator: " / ")
+    let nodes = Dictionary(uniqueKeysWithValues: categories.map { category in
+        (category.id.uuidString, CategoryNode(
+            id: category.id.uuidString,
+            name: category.name,
+            parentId: category.parentID?.uuidString,
+            includeInTotals: category.includeInTotals,
+            isArchived: category.isArchived
+        ))
+    })
+    return LedgerCategories.shared.path(categoryId: categoryID.uuidString, byId: nodes)
 }
 
 func financeAccountBalance(for account: Account, in data: FinanceData) -> Money {
-    var minorUnits = account.openingBalance.minorUnits
-
-    for transaction in data.transactions {
-        for movement in transaction.outflows where movement.accountID == account.id {
-            guard let amount = financeConvertedMinorUnits(
-                movement.money,
-                to: account.currency,
-                using: transaction.exchangeRate
-            ) else { continue }
-            minorUnits -= amount
-        }
-        for movement in transaction.inflows where movement.accountID == account.id {
-            guard let amount = financeConvertedMinorUnits(
-                movement.money,
-                to: account.currency,
-                using: transaction.exchangeRate
-            ) else { continue }
-            minorUnits += amount
-        }
-    }
-
-    return Money(currency: account.currency, minorUnits: minorUnits)
+    LedgerIndex(data: data).balance(for: account)
 }

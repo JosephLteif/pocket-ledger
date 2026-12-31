@@ -42,22 +42,6 @@ struct LedgerIndex {
         self.activeCategories = data.categories.filter { !$0.isArchived }
         self.rootCategories = data.categories.filter { $0.parentID == nil && !$0.isArchived }
 
-        var categoryAncestorsByID: [UUID: [UUID]] = [:]
-        for category in data.categories {
-            var ancestors: [UUID] = []
-            var visited: Set<UUID> = []
-            var currentID: UUID? = category.id
-
-            while let id = currentID,
-                  visited.insert(id).inserted,
-                  let current = categoriesByID[id] {
-                ancestors.append(id)
-                currentID = current.parentID
-            }
-
-            categoryAncestorsByID[category.id] = ancestors
-        }
-        self.categoryAncestorsByID = categoryAncestorsByID
         let nodes = Dictionary(uniqueKeysWithValues: data.categories.map { category in
             (category.id.uuidString, CategoryNode(
                 id: category.id.uuidString, name: category.name, parentId: category.parentID?.uuidString,
@@ -65,13 +49,20 @@ struct LedgerIndex {
             ))
         })
         self.sharedCategories = nodes
+        var categoryAncestorsByID: [UUID: [UUID]] = [:]
         var sharedPaths: [UUID: String] = [:]
         for category in data.categories {
+            let idString = category.id.uuidString
+            categoryAncestorsByID[category.id] = LedgerCategories.shared.ancestors(
+                categoryId: idString,
+                byId: nodes
+            ).compactMap(UUID.init(uuidString:))
             sharedPaths[category.id] = LedgerCategories.shared.path(
-                categoryId: category.id.uuidString,
+                categoryId: idString,
                 byId: nodes
             )
         }
+        self.categoryAncestorsByID = categoryAncestorsByID
         self.categoryPathsByID = sharedPaths
 
         self.sortedTransactions = data.transactions.sorted { lhs, rhs in
@@ -264,15 +255,11 @@ struct LedgerIndex {
                 isArchived: account.isArchived
             )
         }
-        if let shared = LedgerTotals.shared.availableBalance(
+        let minor = LedgerTotals.shared.availableBalance(
             accounts: sharedAccounts,
             currency: currency.rawValue
-        ) {
-            return Money(currency: currency, minorUnits: shared.int64Value)
-        }
-        let accounts = activeAccounts.filter { $0.currency == currency && $0.type != .loan && $0.includeInTotals }
-        let total = accounts.reduce(Int64.zero) { $0 + valuation(for: $1).minorUnits }
-        return Money(currency: currency, minorUnits: total)
+        )?.int64Value ?? 0
+        return Money(currency: currency, minorUnits: minor)
     }
 
     func loanBalance(for currency: LedgerCurrency) -> Money {
@@ -298,23 +285,11 @@ struct LedgerIndex {
     }
 
     func lentLoanBalance(for currency: LedgerCurrency) -> Money {
-        if let shared = sharedLoanBalance(for: currency, direction: .lent) {
-            return Money(currency: currency, minorUnits: shared)
-        }
-        let total = loans
-            .filter { $0.currency == currency && $0.direction == .lent }
-            .reduce(Int64.zero) { $0 + $1.outstandingAmount.minorUnits }
-        return Money(currency: currency, minorUnits: total)
+        Money(currency: currency, minorUnits: sharedLoanBalance(for: currency, direction: .lent) ?? 0)
     }
 
     func borrowedLoanBalance(for currency: LedgerCurrency) -> Money {
-        if let shared = sharedLoanBalance(for: currency, direction: .borrowed) {
-            return Money(currency: currency, minorUnits: shared)
-        }
-        let total = loans
-            .filter { $0.currency == currency && $0.direction == .borrowed }
-            .reduce(Int64.zero) { $0 + $1.outstandingAmount.minorUnits }
-        return Money(currency: currency, minorUnits: total)
+        Money(currency: currency, minorUnits: sharedLoanBalance(for: currency, direction: .borrowed) ?? 0)
     }
 
     private func sharedLoanBalance(for currency: LedgerCurrency, direction: LoanDirection) -> Int64? {

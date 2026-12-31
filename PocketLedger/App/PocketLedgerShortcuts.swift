@@ -3,9 +3,10 @@ import Foundation
 
 private func budgetStatusLines(in data: FinanceData) -> [String] {
     let month = Calendar.current.dateInterval(of: .month, for: .now)
+    let index = LedgerIndex(data: data)
     return data.budgets.map { budget in
-        let spent = financeBudgetSpent(budget, in: data, interval: month)
-        let allowance = financeBudgetAllowance(budget, in: data, interval: month)
+        let spent = financeBudgetSpent(budget, in: data, interval: month, using: index)
+        let allowance = financeBudgetAllowance(budget, in: data, interval: month, using: index)
         let category = data.categories.first(where: { $0.id == budget.categoryID })?.name ?? "Uncategorized"
         let remaining = Money(currency: budget.currency, minorUnits: allowance.minorUnits - spent.minorUnits)
         let remainingText = remaining.minorUnits >= 0

@@ -541,21 +541,6 @@ func financeIntentMovementSummary(for transaction: LedgerTransaction) -> String 
     return "\(outflowText) → \(inflowText)"
 }
 
-private func financeCategoryScope(for categoryID: UUID, in categories: [LedgerCategory]) -> Set<UUID> {
-    var scope = [categoryID]
-    var index = 0
-
-    while index < scope.count {
-        let parentID = scope[index]
-        for category in categories where category.parentID == parentID && !scope.contains(category.id) {
-            scope.append(category.id)
-        }
-        index += 1
-    }
-
-    return Set(scope)
-}
-
 private func financeTransaction(
     _ transaction: LedgerTransaction,
     matches period: FinanceDateRange,
@@ -569,8 +554,20 @@ private func financeTransaction(
     }
 
     if let categoryID {
-        guard let transactionCategoryID = transaction.categoryID,
-              financeCategoryScope(for: categoryID, in: data.categories).contains(transactionCategoryID) else {
+        let nodes = Dictionary(uniqueKeysWithValues: data.categories.map { category in
+            (category.id.uuidString, CategoryNode(
+                id: category.id.uuidString,
+                name: category.name,
+                parentId: category.parentID?.uuidString,
+                includeInTotals: category.includeInTotals,
+                isArchived: category.isArchived
+            ))
+        })
+        guard LedgerCategories.shared.matches(
+            categoryId: transaction.categoryID?.uuidString,
+            selectedCategoryId: categoryID.uuidString,
+            byId: nodes
+        ) else {
             return false
         }
     }

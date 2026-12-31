@@ -450,16 +450,20 @@ enum FinanceImportReview {
         for categoryID: UUID?,
         in data: FinanceData
     ) -> String {
-        var names: [String] = []
-        var currentID = categoryID
-        var visited: Set<UUID> = []
-        while let id = currentID,
-              visited.insert(id).inserted,
-              let category = data.categories.first(where: { $0.id == id }) {
-            names.append(category.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
-            currentID = category.parentID
-        }
-        return names.reversed().joined(separator: "/")
+        guard let categoryID else { return "" }
+        let nodes = Dictionary(uniqueKeysWithValues: data.categories.map { category in
+            (category.id.uuidString, CategoryNode(
+                id: category.id.uuidString,
+                name: category.name,
+                parentId: category.parentID?.uuidString,
+                includeInTotals: category.includeInTotals,
+                isArchived: category.isArchived
+            ))
+        })
+        return LedgerCategories.shared.ancestors(categoryId: categoryID.uuidString, byId: nodes)
+            .reversed()
+            .compactMap { nodes[$0]?.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .joined(separator: "/")
     }
 }
 
@@ -2027,24 +2031,10 @@ enum FinanceImportBuilder {
         to currency: LedgerCurrency,
         using rate: ExchangeRate
     ) -> Money? {
-        guard rate.quoteUnitsPerBaseUnit > 0 else { return nil }
-
-        let sourceUnits = Decimal(money.minorUnits) / Decimal(money.currency.minorUnitScale)
-        let targetUnits: Decimal
-        if money.currency == rate.baseCurrency && currency == rate.quoteCurrency {
-            targetUnits = sourceUnits * rate.quoteUnitsPerBaseUnit
-        } else if money.currency == rate.quoteCurrency && currency == rate.baseCurrency {
-            targetUnits = sourceUnits / rate.quoteUnitsPerBaseUnit
-        } else {
+        guard let minorUnits = financeConvertedMinorUnits(money, to: currency, using: rate),
+              minorUnits > 0 else {
             return nil
         }
-
-        let targetMinorUnits = targetUnits * Decimal(currency.minorUnitScale)
-        var rounded = Decimal()
-        var value = targetMinorUnits
-        NSDecimalRound(&rounded, &value, 0, .plain)
-        let minorUnits = NSDecimalNumber(decimal: rounded).int64Value
-        guard minorUnits > 0 else { return nil }
         return Money(currency: currency, minorUnits: minorUnits)
     }
 
@@ -2407,16 +2397,18 @@ enum LedgerCSVExporter {
 
     private static func categoryPath(for categoryID: UUID?, categories: [LedgerCategory]) -> String {
         guard let categoryID else { return "" }
-        var names: [String] = []
-        var currentID: UUID? = categoryID
-        var visited: Set<UUID> = []
-        while let id = currentID,
-              !visited.contains(id),
-              let category = categories.first(where: { $0.id == id }) {
-            visited.insert(id)
-            names.insert(category.name, at: 0)
-            currentID = category.parentID
-        }
-        return names.joined(separator: " / ")
+        let nodes = Dictionary(uniqueKeysWithValues: categories.map { category in
+            (category.id.uuidString, CategoryNode(
+                id: category.id.uuidString,
+                name: category.name,
+                parentId: category.parentID?.uuidString,
+                includeInTotals: category.includeInTotals,
+                isArchived: category.isArchived
+            ))
+        })
+        return LedgerCategories.shared.ancestors(categoryId: categoryID.uuidString, byId: nodes)
+            .reversed()
+            .compactMap { nodes[$0]?.name }
+            .joined(separator: " / ")
     }
 }

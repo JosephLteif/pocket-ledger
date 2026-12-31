@@ -405,46 +405,14 @@ final class FinanceStorage {
 
     func balanceSnapshot() -> FinanceBalanceSnapshot {
         let value = load()
-
-        func balance(for account: Account) -> Int64 {
-            var balance = account.openingBalance.minorUnits
-
-            for transaction in value.transactions {
-                for movement in transaction.outflows where movement.accountID == account.id {
-                    guard let amount = financeConvertedMinorUnits(
-                        movement.money,
-                        to: account.currency,
-                        using: transaction.exchangeRate
-                    ) else { continue }
-                    balance -= amount
-                }
-                for movement in transaction.inflows where movement.accountID == account.id {
-                    guard let amount = financeConvertedMinorUnits(
-                        movement.money,
-                        to: account.currency,
-                        using: transaction.exchangeRate
-                    ) else { continue }
-                    balance += amount
-                }
-            }
-
-            return balance
-        }
-
-        func availableBalance(for currency: LedgerCurrency) -> Money {
-            let minorUnits = value.accounts
-                .filter { !$0.isArchived && $0.currency == currency && $0.type != .loan && $0.includeInTotals }
-                .reduce(Int64.zero) { $0 + balance(for: $1) }
-            return Money(currency: currency, minorUnits: minorUnits)
-        }
-
+        let index = LedgerIndex(data: value)
         let latest = value.transactions.max { $0.date < $1.date }
         let attentionCount = value.transactions.filter {
             $0.kind == .expense && $0.categoryID == nil
         }.count
             + value.budgets.filter { budget in
-                let spent = financeBudgetSpent(budget, in: value)
-                let allowance = financeBudgetAllowance(budget, in: value)
+                let spent = financeBudgetSpent(budget, in: value, using: index)
+                let allowance = financeBudgetAllowance(budget, in: value, using: index)
                 return spent.minorUnits > allowance.minorUnits
             }.count
         let upcomingScheduledCount = value.scheduledTransactions.filter {
@@ -453,9 +421,9 @@ final class FinanceStorage {
         }.count
 
         return FinanceBalanceSnapshot(
-            usdAvailable: availableBalance(for: .usd),
-            lbpAvailable: availableBalance(for: .lbp),
-            eurAvailable: availableBalance(for: .eur),
+            usdAvailable: index.availableBalance(for: .usd),
+            lbpAvailable: index.availableBalance(for: .lbp),
+            eurAvailable: index.availableBalance(for: .eur),
             latestTransactionDescription: latest?.note ?? "No transactions yet",
             lastUpdated: latest?.date ?? .now,
             appGroupAvailable: isAppGroupAvailable,

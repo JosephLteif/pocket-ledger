@@ -1,10 +1,11 @@
 import Foundation
+import LedgerShared
 
 enum PreciousMetal: String, Codable, CaseIterable, Identifiable, Sendable {
     case gold, silver
     var id: String { rawValue }
     var displayName: String { rawValue.capitalized }
-    var apiSymbol: String { self == .gold ? "XAU" : "XAG" }
+    var apiSymbol: String { LedgerMetalQuotes.shared.symbolForMetal(metal: rawValue) ?? rawValue.uppercased() }
 }
 
 enum PhysicalAssetSubtype: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -27,7 +28,9 @@ enum MetalWeightUnit: String, Codable, CaseIterable, Identifiable, Sendable {
     case grams, troyOunces
     var id: String { rawValue }
     var displayName: String { self == .grams ? "Grams" : "Troy ounces" }
-    var gramsPerUnit: Decimal { self == .grams ? 1 : Decimal(string: "31.1034768")! }
+    var gramsPerUnit: Decimal {
+        Decimal(string: "\(LedgerAssets.shared.unitGramsPerUnit(unit: rawValue))") ?? 1
+    }
 }
 
 enum MetalPricingMode: String, Codable, CaseIterable, Identifiable {
@@ -118,12 +121,16 @@ struct AccountTracking: Codable, Equatable {
     var physicalAssetSubtype: PhysicalAssetSubtype? = nil
     var physicalAssetGainHistory: [PhysicalAssetGainSnapshot]? = nil
     var unrealizedMinorUnits: Int64 {
-        guard let last = investmentEntries.last else { return 0 }
-        switch last.kind {
-        case .valuation: return last.amount.minorUnits
-        case .realization: return last.previousUnrealizedMinorUnits - last.amount.minorUnits
-        case .sale: return last.previousUnrealizedMinorUnits - (last.unrealizedReductionMinorUnits ?? 0)
+        let entries = investmentEntries.map { entry in
+            LedgerShared.LedgerInvestmentEntry(
+                accountId: "",
+                kind: entry.kind.rawValue,
+                amountMinor: entry.amount.minorUnits,
+                previousUnrealizedMinor: entry.previousUnrealizedMinorUnits,
+                unrealizedReductionMinor: entry.unrealizedReductionMinorUnits.map { KotlinLong(longLong: $0) }
+            )
         }
+        return LedgerAssets.shared.currentUnrealizedMinor(accountId: "", entries: entries)
     }
     var lastValuation: InvestmentEntry? { investmentEntries.last { $0.kind == .valuation } }
     var transactionIDs: Set<UUID> {

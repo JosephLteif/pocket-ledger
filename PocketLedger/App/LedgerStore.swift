@@ -67,27 +67,10 @@ final class LedgerStore: ObservableObject {
     }
 
     var attentionItems: [FinanceAttentionItem] {
+        let counts = DashboardSnapshot.computeAttentionCounts(data: data, index: ledgerIndex)
         var items: [FinanceAttentionItem] = []
-        var uncategorizedCount = 0
-        var missingRateCount = 0
 
-        for transaction in data.transactions {
-            if transaction.kind == .expense,
-               transaction.categoryID == nil,
-               transactionHasIncludedAccount(transaction) {
-                uncategorizedCount += 1
-            }
-
-            guard transaction.kind == .transfer, transaction.exchangeRate == nil else {
-                continue
-            }
-            let currencies = Set((transaction.outflows + transaction.inflows).map { $0.money.currency })
-            if currencies.count > 1 {
-                missingRateCount += 1
-            }
-        }
-
-        if uncategorizedCount > 0 {
+        if counts.uncategorizedExpenses > 0 {
             items.append(
                 FinanceAttentionItem(
                     id: "uncategorized-expenses",
@@ -95,13 +78,13 @@ final class LedgerStore: ObservableObject {
                     detail: "Assign categories so budgets and metrics stay accurate.",
                     systemImage: "tag",
                     severity: .notice,
-                    count: uncategorizedCount,
+                    count: Int(counts.uncategorizedExpenses),
                     destination: .uncategorizedTransactions
                 )
             )
         }
 
-        if missingRateCount > 0 {
+        if counts.transfersNeedingReview > 0 {
             items.append(
                 FinanceAttentionItem(
                     id: "missing-exchange-rates",
@@ -109,19 +92,13 @@ final class LedgerStore: ObservableObject {
                     detail: "Review cross-currency transfers before relying on their totals.",
                     systemImage: "arrow.left.arrow.right",
                     severity: .warning,
-                    count: missingRateCount,
+                    count: Int(counts.transfersNeedingReview),
                     destination: .transferTransactions
                 )
             )
         }
 
-        let overduePausedCount = data.scheduledTransactions.filter { schedule in
-            !schedule.isEnabled
-                && schedule.nextRunDate <= .now
-                && !(schedule.frequency == .once && schedule.lastRunDate != nil)
-                && schedule.lastSkippedDate == nil
-        }.count
-        if overduePausedCount > 0 {
+        if counts.pausedOverdueSchedules > 0 {
             items.append(
                 FinanceAttentionItem(
                     id: "paused-scheduled-transactions",
@@ -129,16 +106,13 @@ final class LedgerStore: ObservableObject {
                     detail: "Some recurring entries are past their next run date.",
                     systemImage: "pause.circle",
                     severity: .warning,
-                    count: overduePausedCount,
+                    count: Int(counts.pausedOverdueSchedules),
                     destination: .scheduledTransactions
                 )
             )
         }
 
-        let overBudgetCount = data.budgets.filter { budget in
-            budgetProjection(budget).minorUnits > budgetAllowance(budget).minorUnits
-        }.count
-        if overBudgetCount > 0 {
+        if counts.projectedOverLimitBudgets > 0 {
             items.append(
                 FinanceAttentionItem(
                     id: "over-budget",
@@ -146,7 +120,7 @@ final class LedgerStore: ObservableObject {
                     detail: "Review categories that are over limit or projected to exceed it.",
                     systemImage: "exclamationmark.triangle",
                     severity: .warning,
-                    count: overBudgetCount,
+                    count: Int(counts.projectedOverLimitBudgets),
                     destination: .budgets
                 )
             )
@@ -1770,17 +1744,17 @@ final class LedgerStore: ObservableObject {
 
     func budgetProjection(_ budget: LedgerBudget, on date: Date = .now) -> Money {
         let spent = budgetSpent(budget)
+        let allowance = budgetAllowance(budget)
         let calendar = Calendar.current
         let dayCount = calendar.range(of: .day, in: .month, for: date)?.count ?? 30
         let elapsedDay = calendar.component(.day, from: date)
-        let progress = min(
-            max(Double(elapsedDay) / Double(max(dayCount, 1)), 0.01),
-            1
+        let metrics = LedgerSnapshotsEngine.shared.computeBudgetSummaryMetrics(
+            spentMinorUnits: spent.minorUnits,
+            allowanceMinorUnits: allowance.minorUnits,
+            elapsedDay: Int64(elapsedDay),
+            daysInMonth: Int64(dayCount)
         )
-        return Money(
-            currency: budget.currency,
-            minorUnits: Int64((Double(spent.minorUnits) / progress).rounded())
-        )
+        return Money(currency: budget.currency, minorUnits: metrics.projectedMinorUnits)
     }
 
     func exchangeRate(base: LedgerCurrency, quote: LedgerCurrency) -> ExchangeRate? {
@@ -2587,7 +2561,6 @@ final class LedgerStore: ObservableObject {
         let spotlightInputsChanged = data.accounts != updated.accounts
             || data.categories != updated.categories
             || data.transactions != updated.transactions
-        let proposedIndex: LedgerIndex? = nil
         let persisted = storage.save(
             updated,
             expected: data,
@@ -2614,7 +2587,7 @@ final class LedgerStore: ObservableObject {
             return false
         }
 
-        replaceData(updated, proposedIndex: proposedIndex)
+        replaceData(updated, proposedIndex: nil)
         if shortcutInputsChanged {
             PocketLedgerShortcuts.updateAppShortcutParameters()
         }

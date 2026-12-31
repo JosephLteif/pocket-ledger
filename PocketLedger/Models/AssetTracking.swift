@@ -9,13 +9,13 @@ struct AssetTrackingError: LocalizedError {
 enum FinanceAssetTracking {
     static func money(_ amount: Decimal, currency: LedgerCurrency) throws -> Money {
         guard !amount.isNaN else { throw AssetTrackingError(message: "Enter a valid amount.") }
-        var scaled = amount * Decimal(currency.minorUnitScale)
-        var rounded = Decimal()
-        NSDecimalRound(&rounded, &scaled, 0, .plain)
-        guard rounded <= Decimal(Int64.max), rounded >= Decimal(Int64.min + 1) else {
+        guard let minor = LedgerAssets.shared.roundMajorToMinorUnits(
+            major: decimalText(amount),
+            currency: currency.rawValue
+        )?.int64Value else {
             throw AssetTrackingError(message: "Amount is too large.")
         }
-        return Money(currency: currency, minorUnits: NSDecimalNumber(decimal: rounded).int64Value)
+        return Money(currency: currency, minorUnits: minor)
     }
 
     static func pricePerGram(account: Account, metal: PreciousMetal, data: FinanceData) -> Decimal? {
@@ -251,8 +251,14 @@ enum FinanceAssetTracking {
             throw AssetTrackingError(message: "Check the sale date, remaining weight, and net proceeds.")
         }
         _ = try cashAccount(destinationAccountID, currency: account.currency, data: data)
-        let cost = weightGrams == purchase.remainingWeightGrams ? purchase.remainingCost : try money(
-            Decimal(purchase.remainingCost.minorUnits) / Decimal(account.currency.minorUnitScale) * weightGrams / purchase.remainingWeightGrams, currency: account.currency)
+        let snapshot = sharedSnapshot(account: account, data: data)
+        let lot = sharedMetalPurchases([purchase], accountID: account.id.uuidString)[0]
+        let costMinor = LedgerAssets.shared.computeMetalSaleCostMinor(
+            purchase: lot,
+            snapshot: snapshot,
+            soldWeightGrams: decimalText(weightGrams)
+        )
+        let cost = Money(currency: account.currency, minorUnits: costMinor)
         var updated = data
         var sale = MetalSale(date: date, weightGrams: weightGrams, proceeds: proceeds, cost: cost)
         // Realize the difference inside the asset, then transfer the actual proceeds.

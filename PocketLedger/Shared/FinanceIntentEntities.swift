@@ -103,15 +103,14 @@ struct FinanceAccountQuery: EntityStringQuery, Sendable {
 
     func entities(matching string: String) async throws -> [FinanceAccountEntity] {
         let query = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else {
-            return try await suggestedEntities()
-        }
-
-        return allEntities().filter { account in
-            account.name.localizedCaseInsensitiveContains(query)
-                || account.currency.localizedCaseInsensitiveContains(query)
-                || account.accountType.localizedCaseInsensitiveContains(query)
-        }
+        guard !query.isEmpty else { return try await suggestedEntities() }
+        return rankIntentEntities(
+            allEntities(),
+            query: query,
+            entityType: "account",
+            id: \.id,
+            fields: { [$0.name, $0.currency, $0.accountType] }
+        )
     }
 
     private func allEntities() -> [FinanceAccountEntity] {
@@ -145,14 +144,14 @@ struct FinanceCategoryQuery: EntityStringQuery, Sendable {
 
     func entities(matching string: String) async throws -> [FinanceCategoryEntity] {
         let query = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else {
-            return try await suggestedEntities()
-        }
-
-        return allEntities().filter { category in
-            category.name.localizedCaseInsensitiveContains(query)
-                || category.path.localizedCaseInsensitiveContains(query)
-        }
+        guard !query.isEmpty else { return try await suggestedEntities() }
+        return rankIntentEntities(
+            allEntities(),
+            query: query,
+            entityType: "category",
+            id: \.id,
+            fields: { [$0.name, $0.path] }
+        )
     }
 
     private func allEntities() -> [FinanceCategoryEntity] {
@@ -207,7 +206,13 @@ struct FinanceSavingsGoalQuery: EntityStringQuery, Sendable {
     func entities(matching string: String) async throws -> [FinanceSavingsGoalEntity] {
         let query = string.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return try await suggestedEntities() }
-        return allEntities().filter { $0.name.localizedCaseInsensitiveContains(query) }
+        return rankIntentEntities(
+            allEntities(),
+            query: query,
+            entityType: "savingsGoal",
+            id: \.id,
+            fields: { [$0.name] }
+        )
     }
 
     private func allEntities() -> [FinanceSavingsGoalEntity] {
@@ -265,11 +270,13 @@ struct FinanceTemplateQuery: EntityStringQuery, Sendable {
     func entities(matching string: String) async throws -> [FinanceTemplateEntity] {
         let query = string.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return try await suggestedEntities() }
-        return allEntities().filter {
-            $0.name.localizedCaseInsensitiveContains(query)
-                || $0.note.localizedCaseInsensitiveContains(query)
-                || $0.kind.localizedCaseInsensitiveContains(query)
-        }
+        return rankIntentEntities(
+            allEntities(),
+            query: query,
+            entityType: "template",
+            id: \.id,
+            fields: { [$0.name, $0.note, $0.kind] }
+        )
     }
 
     private func allEntities() -> [FinanceTemplateEntity] {
@@ -342,6 +349,25 @@ func financeCategoryPath(for categoryID: UUID, in categories: [LedgerCategory]) 
         ))
     })
     return LedgerCategories.shared.path(categoryId: categoryID.uuidString, byId: nodes)
+}
+
+private func rankIntentEntities<Entity>(
+    _ entities: [Entity],
+    query: String,
+    entityType: String,
+    id: (Entity) -> UUID,
+    fields: (Entity) -> [String]
+) -> [Entity] {
+    let candidates = entities.map {
+        IntentSearchCandidate(id: id($0).uuidString, entityType: entityType, fields: fields($0))
+    }
+    let ranked = LedgerIntentQueries.shared.rankSearchResults(
+        query: query,
+        candidates: candidates,
+        limit: Int32(max(entities.count, 1))
+    )
+    let byID = Dictionary(uniqueKeysWithValues: entities.map { (id($0).uuidString, $0) })
+    return ranked.compactMap { byID[$0.id] }
 }
 
 func financeAccountBalance(for account: Account, in data: FinanceData) -> Money {

@@ -145,20 +145,6 @@ struct LedgerIndex {
             : [transaction.categoryID]
     }
 
-    func transactionMatchesCategory(
-        _ transaction: LedgerTransaction,
-        selectedCategoryID: UUID?,
-        includesDescendants: Bool = true
-    ) -> Bool {
-        guard let selectedCategoryID else { return true }
-        return categoryIDs(for: transaction).contains { categoryID in
-            guard let categoryID else { return false }
-            return includesDescendants
-                ? categoryMatches(categoryID, selectedCategoryID: selectedCategoryID)
-                : categoryID == selectedCategoryID
-        }
-    }
-
     func transactionCategoryIncludedInTotals(
         _ transaction: LedgerTransaction,
         selectedCategoryID: UUID? = nil
@@ -301,14 +287,17 @@ struct LedgerIndex {
         _ transaction: LedgerTransaction,
         currency: LedgerCurrency
     ) -> [UUID?: Int64] {
-        Self.expenseAmountsByCategory(
-            transaction,
-            currency: currency,
-            accountsByID: accountsByID,
-            categoriesByID: categoriesByID,
-            categoryAncestorsByID: categoryAncestorsByID,
-            balanceAdjustmentOverride: balanceAdjustmentOverride
+        let values = LedgerAnalyticsEngine.shared.expenseAmountsByCategory(
+            transaction: Self.sharedAnalyticsTransaction(transaction, accountsByID: accountsByID),
+            targetCurrency: currency.rawValue,
+            categoriesById: sharedCategories,
+            balanceAdjustmentOverride: balanceAdjustmentOverride.map { KotlinBoolean(bool: $0) }
         )
+        var amounts: [UUID?: Int64] = [:]
+        for value in values {
+            amounts[value.categoryId.flatMap { UUID(uuidString: $0) }] = value.minorUnits
+        }
+        return amounts
     }
 
     func budgetSpent(
@@ -323,7 +312,7 @@ struct LedgerIndex {
         _ categoryID: UUID,
         currency: LedgerCurrency,
         interval: DateInterval,
-        calendar: Calendar = .current
+        calendar _: Calendar = .current
     ) -> Money {
         let transactions = sortedTransactions.map {
             Self.sharedAnalyticsTransaction($0, accountsByID: accountsByID)
@@ -338,27 +327,6 @@ struct LedgerIndex {
             endEpochMillis: interval.end.timeIntervalSince1970 * 1_000
         )
         return Money(currency: currency, minorUnits: total)
-    }
-
-    private static func expenseAmountsByCategory(
-        _ transaction: LedgerTransaction,
-        currency: LedgerCurrency,
-        accountsByID: [UUID: Account],
-        categoriesByID: [UUID: LedgerCategory],
-        categoryAncestorsByID: [UUID: [UUID]],
-        balanceAdjustmentOverride: Bool? = nil
-    ) -> [UUID?: Int64] {
-        let values = LedgerAnalyticsEngine.shared.expenseAmountsByCategory(
-            transaction: Self.sharedAnalyticsTransaction(transaction, accountsByID: accountsByID),
-            targetCurrency: currency.rawValue,
-            categoriesById: Self.sharedCategoryNodes(categoriesByID),
-            balanceAdjustmentOverride: balanceAdjustmentOverride.map { KotlinBoolean(bool: $0) }
-        )
-        var amounts: [UUID?: Int64] = [:]
-        for value in values {
-            amounts[value.categoryId.flatMap { UUID(uuidString: $0) }] = value.minorUnits
-        }
-        return amounts
     }
 
     private static func sharedAnalyticsRate(_ rate: ExchangeRate?) -> ExchangeRateSpec? {
@@ -400,20 +368,6 @@ struct LedgerIndex {
             refundCategoryId: (transaction.categoryID
                 ?? transaction.outflows.first.flatMap { transaction.categoryID(for: $0) })?.uuidString
         )
-    }
-
-    private static func sharedCategoryNodes(
-        _ categoriesByID: [UUID: LedgerCategory]
-    ) -> [String: CategoryNode] {
-        Dictionary(uniqueKeysWithValues: categoriesByID.values.map { category in
-            (category.id.uuidString, CategoryNode(
-                id: category.id.uuidString,
-                name: category.name,
-                parentId: category.parentID?.uuidString,
-                includeInTotals: category.includeInTotals,
-                isArchived: category.isArchived
-            ))
-        })
     }
 }
 

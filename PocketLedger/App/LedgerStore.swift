@@ -206,18 +206,6 @@ final class LedgerStore: ObservableObject {
     }
 
     @discardableResult
-    func restoreTransaction(_ transaction: LedgerTransaction) -> Bool {
-        guard !data.transactions.contains(where: { $0.id == transaction.id }) else {
-            lastActionStatus = "Transaction is already in the ledger"
-            return false
-        }
-        guard validate(transaction, allowArchivedReferences: true) else { return false }
-        var updated = data
-        updated.transactions.append(transaction)
-        return persist(updated, successMessage: "Transaction restored")
-    }
-
-    @discardableResult
     func restoreTransactions(_ transactions: [LedgerTransaction]) -> Bool {
         let missing = transactions.filter { transaction in
             !data.transactions.contains(where: { $0.id == transaction.id })
@@ -1712,14 +1700,6 @@ final class LedgerStore: ObservableObject {
         return persist(updated, successMessage: "Template deleted")
     }
 
-    func budgetSpent(_ budget: LedgerBudget, in interval: DateInterval? = nil) -> Money {
-        financeBudgetSpent(budget, in: data, interval: interval, using: ledgerIndex)
-    }
-
-    func budgetAllowance(_ budget: LedgerBudget, for interval: DateInterval? = nil) -> Money {
-        financeBudgetAllowance(budget, in: data, interval: interval, using: ledgerIndex)
-    }
-
     func exchangeRate(base: LedgerCurrency, quote: LedgerCurrency) -> ExchangeRate? {
         guard base != quote else { return nil }
 
@@ -1974,40 +1954,6 @@ final class LedgerStore: ObservableObject {
         return true
     }
 
-    @discardableResult
-    func replaceAttachment(
-        id: UUID,
-        data attachmentData: Data,
-        fileName: String,
-        contentType: String
-    ) -> Bool {
-        guard let index = data.attachments.firstIndex(where: { $0.id == id }) else {
-            lastActionStatus = "Attachment not found"
-            return false
-        }
-
-        do {
-            let oldPath = data.attachments[index].relativePath
-            let newPath = try storage.storeAttachment(
-                attachmentData,
-                fileExtension: URL(fileURLWithPath: fileName).pathExtension
-            )
-            var updated = data
-            updated.attachments[index].fileName = fileName
-            updated.attachments[index].contentType = contentType
-            updated.attachments[index].relativePath = newPath
-            guard persist(updated, successMessage: "Attachment replaced") else {
-                storage.deleteAttachment(relativePath: newPath)
-                return false
-            }
-            storage.deleteAttachment(relativePath: oldPath)
-            return true
-        } catch {
-            lastActionStatus = "Attachment could not be replaced"
-            return false
-        }
-    }
-
     private func persistImport(_ imported: FinanceData, files: [UUID: Data], replacing: Bool) -> Bool {
         var prepared = imported
         var stagedPaths: [String] = []
@@ -2161,22 +2107,6 @@ final class LedgerStore: ObservableObject {
     @discardableResult
     func realizeInvestment(accountID: UUID, amount: Money, date: Date) -> Bool {
         saveAssetActivity({ try FinanceAssetTracking.realizeInvestment(in: data, accountID: accountID, amount: amount, date: date) }, message: "Investment gain or loss realized")
-    }
-
-    @discardableResult
-    func undoLatestAssetActivity(accountID: UUID) -> Bool {
-        saveAssetActivity({ try FinanceAssetTracking.undoLatest(in: data, accountID: accountID) }, message: "Latest tracking entry undone")
-    }
-
-    @discardableResult
-    func disableAssetTracking(accountID: UUID) -> Bool {
-        guard let index = data.accounts.firstIndex(where: { $0.id == accountID }), data.accounts[index].tracking?.hasHistory != true else {
-            lastActionStatus = "Undo tracking history before disabling tracking."
-            return false
-        }
-        var updated = data
-        updated.accounts[index].tracking = nil
-        return persist(updated, successMessage: "Tracking disabled", allowingAssetActivity: true)
     }
 
     @discardableResult

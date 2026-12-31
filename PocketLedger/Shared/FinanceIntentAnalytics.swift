@@ -164,10 +164,6 @@ struct FinanceTransactionEntity: IndexedEntity, Hashable, Sendable {
         )
     }
 
-    func matchesSearch(_ query: String) -> Bool {
-        LedgerSearch.shared.matches(query: query, fields: financeIntentSearchFields(for: self))
-    }
-
     var attributeSet: CSSearchableItemAttributeSet {
         let attributes = CSSearchableItemAttributeSet(itemContentType: "public.text")
         attributes.title = note.isEmpty ? kind : note

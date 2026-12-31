@@ -2273,19 +2273,13 @@ enum FinanceImportBuilder {
     }
 
     private static func parseAmount(_ rawValue: String, currency: LedgerCurrency) throws -> Money {
-        let hasParentheses = rawValue.contains("(") && rawValue.contains(")")
-        let filtered = rawValue.filter { character in
-            character.isNumber || character == "." || character == "-" || character == "+"
-        }
-        let normalized = hasParentheses && !filtered.hasPrefix("-") ? "-\(filtered)" : String(filtered)
-        guard let amount = Money.parse(
-            normalized,
-            currency: currency,
-            locale: Locale(identifier: "en_US_POSIX")
-        ) else {
+        guard let minorUnits = LedgerStatementImport.shared.parseAmountMinor(
+            raw: rawValue,
+            currency: currency.rawValue
+        )?.int64Value else {
             throw FinanceImportError.row("Could not read amount \"\(rawValue)\".")
         }
-        return amount
+        return Money(currency: currency, minorUnits: minorUnits)
     }
 
     private static func inferredCurrency(

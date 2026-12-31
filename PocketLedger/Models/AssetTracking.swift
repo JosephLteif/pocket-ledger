@@ -405,35 +405,6 @@ enum FinanceAssetTracking {
         return updated
     }
 
-    static func undoLatest(in data: FinanceData, accountID: UUID) throws -> FinanceData {
-        guard let index = data.accounts.firstIndex(where: { $0.id == accountID }), let tracking = data.accounts[index].tracking else {
-            throw AssetTrackingError(message: "No tracking history to undo.")
-        }
-        var updated = data
-        var ids: [UUID] = []
-        if !tracking.investmentEntries.isEmpty {
-            ids = updated.accounts[index].tracking!.investmentEntries.removeLast().transactionIDs
-        } else {
-            let lastPurchase = tracking.metalPurchases.enumerated().max { $0.element.enteredAt < $1.element.enteredAt }
-            let lastSale = tracking.metalPurchases.enumerated().compactMap { pair -> (Int, MetalSale)? in
-                guard let sale = pair.element.sales.last else { return nil }
-                return (pair.offset, sale)
-            }.max { $0.1.enteredAt < $1.1.enteredAt }
-            if let lastSale, lastSale.1.enteredAt >= (lastPurchase?.element.enteredAt ?? .distantPast) {
-                ids = updated.accounts[index].tracking!.metalPurchases[lastSale.0].sales.removeLast().transactionIDs
-            } else if let lastPurchase, lastPurchase.element.sales.isEmpty {
-                let purchase = updated.accounts[index].tracking!.metalPurchases.remove(at: lastPurchase.offset)
-                ids = purchase.transactionIDs
-                if let previous = purchase.previousOpeningBalance { updated.accounts[index].openingBalance = previous }
-            } else { throw AssetTrackingError(message: "No tracking history to undo.") }
-        }
-        guard ids.allSatisfy({ id in data.transactions.contains { $0.id == id } }) else {
-            throw AssetTrackingError(message: "Linked ledger entries are missing; restore a backup before correcting this activity.")
-        }
-        updated.transactions.removeAll { ids.contains($0.id) }
-        return updated
-    }
-
     static func validationError(in data: FinanceData) -> String? {
         guard data.accounts.contains(where: { $0.tracking != nil }) || !data.metalQuotes.isEmpty else { return nil }
         guard Set(data.transactions.map(\.id)).count == data.transactions.count else { return "Duplicate ledger transaction IDs." }

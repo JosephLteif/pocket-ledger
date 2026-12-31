@@ -37,7 +37,19 @@ jobs:
       - name: Test shared calculations
         if: ${{ !inputs.shared_tests_passed }}
         run: sh ./gradlew :shared:jvmTest
+      - name: Decode persistent signing keystore (if configured)
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/pocketledger.keystore"
+          echo "ANDROID_SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/pocketledger.keystore" >> "$GITHUB_ENV"
       - name: Build Android debug APK
+        env:
+          POCKET_LEDGER_VERSION_CODE: ${{ github.run_number }}
+          ANDROID_SIGNING_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: sh ./gradlew :androidApp:testDebugUnitTest :androidApp:assembleDebug
       - uses: actions/upload-artifact@v7
         with:

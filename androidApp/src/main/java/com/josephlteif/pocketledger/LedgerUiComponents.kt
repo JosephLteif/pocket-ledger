@@ -74,8 +74,24 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private val ShortDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy")
+private val LowercaseDateConnectors = setOf("at", "of", "de", "du", "en", "à", "am", "pm")
+
+fun capitalizeDateText(raw: String, locale: Locale = Locale.getDefault()): String {
+    if (raw.isEmpty()) return raw
+    return Regex("""\p{L}+""").replace(raw) { match ->
+        val word = match.value
+        if (match.range.first > 0 && word.lowercase(locale) in LowercaseDateConnectors) {
+            word
+        } else {
+            word.replaceFirstChar { ch ->
+                if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -105,7 +121,7 @@ fun rememberExpandedSheetState(): SheetState {
 }
 
 fun formatEpochDate(epochMillis: Long): String =
-    Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()).toLocalDate().format(ShortDateFormatter)
+    capitalizeDateText(Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()).toLocalDate().format(ShortDateFormatter))
 
 fun localDateToEpochMillis(date: LocalDate): Long =
     date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -244,7 +260,7 @@ fun LedgerDatePickerRow(
                 Text(label, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             }
             Text(
-                text = date.format(ShortDateFormatter),
+                text = capitalizeDateText(date.format(ShortDateFormatter)),
                 color = if (enabled) colors.accent else colors.textSecondary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,

@@ -21,8 +21,33 @@ internal fun BudgetSummarySuggestion(details: String) {
     }
 }
 
+private var cachedOnDeviceAiSupported: Boolean? = null
+
+internal fun isOnDeviceAiStatusSupported(status: Int): Boolean =
+    status == FeatureStatus.AVAILABLE || status == FeatureStatus.DOWNLOADABLE
+
 @Composable
 internal fun LocalSuggestion(label: String, prompt: String, onResult: (String) -> Boolean) {
+    var aiSupported by remember { mutableStateOf(cachedOnDeviceAiSupported) }
+    LaunchedEffect(Unit) {
+        if (aiSupported != null) return@LaunchedEffect
+        val supported = try {
+            val client = Generation.getClient()
+            try {
+                isOnDeviceAiStatusSupported(client.checkStatus())
+            } finally {
+                client.close()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+        cachedOnDeviceAiSupported = supported
+        aiSupported = supported
+    }
+    if (aiSupported != true) return
+
     key(prompt) {
         val scope = rememberCoroutineScope()
         var busy by remember { mutableStateOf(false) }
@@ -37,11 +62,13 @@ internal fun LocalSuggestion(label: String, prompt: String, onResult: (String) -
                             message = "Downloading the on-device model…"
                             client.download().collect {}
                         }
-                        message = if (client.checkStatus() != FeatureStatus.AVAILABLE) {
-                            "On-device AI is unavailable. You can continue manually."
+                        if (client.checkStatus() != FeatureStatus.AVAILABLE) {
+                            cachedOnDeviceAiSupported = false
+                            aiSupported = false
+                            message = ""
                         } else {
                             val answer = client.generateContent(prompt).candidates.firstOrNull()?.text.orEmpty().trim()
-                            if (answer.isNotBlank() && onResult(answer)) "" else "No reliable suggestion found."
+                            message = if (answer.isNotBlank() && onResult(answer)) "" else "No reliable suggestion found."
                         }
                     } finally {
                         client.close()

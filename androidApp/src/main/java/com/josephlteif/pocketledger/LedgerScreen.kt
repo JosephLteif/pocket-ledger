@@ -298,7 +298,7 @@ fun LedgerScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (!inSubscreen && selectedTab == LedgerTab.HOME) {
-                            val today = remember { SimpleDateFormat("d MMMM yyyy", Locale.getDefault()).format(Date()) }
+                            val today = remember { capitalizeDateText(SimpleDateFormat("d MMMM yyyy", Locale.getDefault()).format(Date())) }
                             Text(today, color = colors.textSecondary, fontSize = 13.sp)
                         }
                     }
@@ -913,7 +913,7 @@ private fun DashboardAttentionRow(item: DashboardAttentionItem) {
 }
 
 private fun formatDashboardDate(epochMillis: Double): String =
-    SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(epochMillis.toLong()))
+    capitalizeDateText(SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(epochMillis.toLong())))
 
 internal fun dashboardAttentionCountsForAndroid(
     entries: List<LedgerEntry>,
@@ -1061,7 +1061,7 @@ private fun ThisMonthSummaryCard(
             ?.key
             ?.let { LedgerCategories.path(it, categoryNodes) }
     }
-    val monthLabel = remember { SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(Date()) }
+    val monthLabel = remember { capitalizeDateText(SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(Date())) }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -1271,10 +1271,10 @@ private fun UpcomingSchedulesHomeCard(
                     days < 0 -> "Overdue"
                     days == 0L -> "Today"
                     days == 1L -> "Tomorrow"
-                    days <= 7L -> itemDate.format(java.time.format.DateTimeFormatter.ofPattern("EEE"))
-                    else -> itemDate.format(java.time.format.DateTimeFormatter.ofPattern("d MMM"))
+                    days <= 7L -> capitalizeDateText(itemDate.format(java.time.format.DateTimeFormatter.ofPattern("EEE")))
+                    else -> capitalizeDateText(itemDate.format(java.time.format.DateTimeFormatter.ofPattern("d MMM")))
                 }
-                val dateDetail = itemDate.format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy"))
+                val dateDetail = capitalizeDateText(itemDate.format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy")))
                 val timeDetail = java.time.LocalTime.of(item.minuteOfDay / 60, item.minuteOfDay % 60)
                     .format(java.time.format.DateTimeFormatter.ofPattern("h:mm a"))
                 Row(
@@ -2018,7 +2018,7 @@ private fun TransactionsTab(
         )
         val dayFormat = remember { SimpleDateFormat("EEE, d MMM yyyy", Locale.getDefault()) }
         val grouped = remember(filtered) {
-            filtered.groupBy { dayFormat.format(Date(it.createdAt)) }
+            filtered.groupBy { capitalizeDateText(dayFormat.format(Date(it.createdAt))) }
         }
         for ((dayLabel, dayEntries) in grouped) {
             val dayNetByCurrency = remember(dayEntries, accountsById) {

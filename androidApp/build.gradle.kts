@@ -17,15 +17,47 @@ android {
         applicationId = "com.josephlteif.pocketledger"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        val ciVersionCode = System.getenv("POCKET_LEDGER_VERSION_CODE")?.toIntOrNull()
+            ?: System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+            ?: 2
+        versionCode = ciVersionCode
+        versionName = "1.0.$ciVersionCode"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val keystorePath = System.getenv("ANDROID_SIGNING_KEYSTORE_PATH")
+    val keystorePassword = System.getenv("ANDROID_SIGNING_KEYSTORE_PASSWORD")
+    val keyAliasName = System.getenv("ANDROID_SIGNING_KEY_ALIAS")
+    val keyPasswordValue = System.getenv("ANDROID_SIGNING_KEY_PASSWORD")
+    val hasPersistentSigning = !keystorePath.isNullOrBlank() &&
+        !keystorePassword.isNullOrBlank() &&
+        !keyAliasName.isNullOrBlank() &&
+        !keyPasswordValue.isNullOrBlank() &&
+        file(keystorePath).exists()
+
+    signingConfigs {
+        if (hasPersistentSigning) {
+            create("persistent") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePassword
+                keyAlias = keyAliasName
+                keyPassword = keyPasswordValue
+            }
+        }
+    }
+
     buildTypes {
+        getByName("debug") {
+            if (hasPersistentSigning) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
+        }
         getByName("release") {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasPersistentSigning) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

@@ -115,4 +115,19 @@ class LedgerAndroidParityRulesTest {
         assertFalse(withHistory.canDeleteAccount("a", false))
         assertTrue(withHistory.canDeleteAccount("a", true))
     }
+
+    @Test
+    fun capitalizeDateTextCapitalizesMonthNamesAcrossLocales() {
+        assertEquals("Décembre 2026", capitalizeDateText("décembre 2026", java.util.Locale.FRENCH))
+        assertEquals("31 Décembre 2026", capitalizeDateText("31 décembre 2026", java.util.Locale.FRENCH))
+        assertEquals("1 Janv. 2027 at 2:40 pm", capitalizeDateText("1 janv. 2027 at 2:40 pm", java.util.Locale.FRENCH))
+        assertEquals("December 2026", capitalizeDateText("december 2026", java.util.Locale.US))
+    }
+
+    @Test
+    fun onDeviceAiStatusHidesWhenUnavailable() {
+        assertTrue(isOnDeviceAiStatusSupported(com.google.mlkit.genai.common.FeatureStatus.AVAILABLE))
+        assertTrue(isOnDeviceAiStatusSupported(com.google.mlkit.genai.common.FeatureStatus.DOWNLOADABLE))
+        assertFalse(isOnDeviceAiStatusSupported(com.google.mlkit.genai.common.FeatureStatus.UNAVAILABLE))
+    }
 }

@@ -336,7 +336,7 @@ private fun IosScheduleCard(
     val nextDate = LocalDate.of(schedule.nextYear, schedule.nextMonth, schedule.nextDay)
     val isCompletedOneTime = !schedule.isEnabled && schedule.frequency == RecurrenceFrequency.ONCE.name && schedule.lastRunDate != null
     val isDue = schedule.isEnabled && !schedule.nextRunInstant().isAfter(java.time.Instant.now())
-    val nextLabel = "${nextDate.format(ScheduleDateFmt)} · ${java.time.LocalTime.of(schedule.minuteOfDay / 60, schedule.minuteOfDay % 60)}"
+    val nextLabel = "${capitalizeDateText(nextDate.format(ScheduleDateFmt))} · ${java.time.LocalTime.of(schedule.minuteOfDay / 60, schedule.minuteOfDay % 60)}"
     val freqLabel = schedule.frequency.lowercase().replaceFirstChar { it.uppercase() }
     val timingText = when {
         schedule.lastSkippedDate != null && (schedule.lastRunDate == null || schedule.lastSkippedDate > schedule.lastRunDate) ->

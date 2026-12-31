@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <include domain="database" path="ledger.db" />
+    <include domain="database" path="ledger.db-wal" />
+    <include domain="database" path="ledger.db-shm" />
+    <include domain="file" path="receipts/" />
+    <exclude domain="sharedpref" path="pocket_ledger_prefs.xml" />
+</full-backup-content>

@@ -584,7 +584,7 @@ fun EntryRow(
     val title = entry.note.trim().ifEmpty { type }
     val timestamp = remember(entry.createdAt, showTimeOnly) {
         val pattern = if (showTimeOnly) "h:mm a" else "MMM d · h:mm a"
-        SimpleDateFormat(pattern, Locale.getDefault()).format(Date(entry.createdAt))
+        capitalizeDateText(SimpleDateFormat(pattern, Locale.getDefault()).format(Date(entry.createdAt)))
     }
     val icon = when {
         entry.loanId != null -> LedgerIcons.Cash

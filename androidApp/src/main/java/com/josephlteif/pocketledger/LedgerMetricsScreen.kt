@@ -124,9 +124,9 @@ fun MetricsScreen(
     }
     val dateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
     val periodLabel = when (period) {
-        MetricsPeriod.MONTH -> selectedMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
+        MetricsPeriod.MONTH -> capitalizeDateText(selectedMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy")))
         MetricsPeriod.YEAR -> selectedYear.toString()
-        MetricsPeriod.CUSTOM -> "${customStart.format(dateFmt)} – ${customEnd.format(dateFmt)}"
+        MetricsPeriod.CUSTOM -> "${capitalizeDateText(customStart.format(dateFmt))} – ${capitalizeDateText(customEnd.format(dateFmt))}"
     }
     val exportPdf = rememberLauncherForActivityResult(CreateDocument("application/pdf")) { uri ->
         if (uri != null) scope.launch {
@@ -153,9 +153,9 @@ fun MetricsScreen(
     var showCurrencyMenu by remember { mutableStateOf(false) }
     val shortRangeFmt = remember { DateTimeFormatter.ofPattern("d MMM yyyy") }
     val rangeCaption = when (period) {
-        MetricsPeriod.MONTH -> "${selectedMonth.atDay(1).format(shortRangeFmt)} – ${selectedMonth.atEndOfMonth().format(shortRangeFmt)}"
+        MetricsPeriod.MONTH -> "${capitalizeDateText(selectedMonth.atDay(1).format(shortRangeFmt))} – ${capitalizeDateText(selectedMonth.atEndOfMonth().format(shortRangeFmt))}"
         MetricsPeriod.YEAR -> "1 Jan $selectedYear – 31 Dec $selectedYear"
-        MetricsPeriod.CUSTOM -> "${customStart.format(shortRangeFmt)} – ${customEnd.format(shortRangeFmt)}"
+        MetricsPeriod.CUSTOM -> "${capitalizeDateText(customStart.format(shortRangeFmt))} – ${capitalizeDateText(customEnd.format(shortRangeFmt))}"
     }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -248,7 +248,7 @@ fun MetricsScreen(
         } else {
             val canForward = if (period == MetricsPeriod.MONTH) selectedMonth < YearMonth.now() else selectedYear < YearMonth.now().year
             LedgerMonthPillSwitcher(
-                label = if (period == MetricsPeriod.MONTH) selectedMonth.format(DateTimeFormatter.ofPattern("MMM yyyy")) else selectedYear.toString(),
+                label = if (period == MetricsPeriod.MONTH) capitalizeDateText(selectedMonth.format(DateTimeFormatter.ofPattern("MMM yyyy"))) else selectedYear.toString(),
                 canPrevious = true,
                 canNext = canForward,
                 onPrevious = {

@@ -307,7 +307,7 @@ fun BudgetsScreen(
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         LedgerMonthPillSwitcher(
-            label = month.format(DateTimeFormatter.ofPattern("MMMM yyyy")),
+            label = capitalizeDateText(month.format(DateTimeFormatter.ofPattern("MMMM yyyy"))),
             canPrevious = month > earliestMonth,
             canNext = month < YearMonth.now(),
             onPrevious = { onMonth(month.minusMonths(1)) },

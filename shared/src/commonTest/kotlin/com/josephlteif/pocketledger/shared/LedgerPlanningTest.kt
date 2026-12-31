@@ -17,6 +17,12 @@ class LedgerPlanningTest {
         assertEquals(MonthlyBudget(202702, 300, 450, 0), month(202702))
         assertEquals(300L, month(202703, false)?.allowance)
         assertNull(LedgerBudgets.monthlyBudget(Long.MAX_VALUE, 202612, 202701, true, emptyMap(), emptyMap()))
+        assertEquals(100L, LedgerBudgets.limitForMonth(100, 202611, edits))
+        assertEquals(200L, LedgerBudgets.limitForMonth(100, 202612, edits))
+        assertEquals(200L, LedgerBudgets.limitForMonth(100, 202701, edits))
+        assertEquals(300L, LedgerBudgets.limitForMonth(100, 202702, edits))
+        assertNull(LedgerBudgets.limitForMonth(-1, 202611, edits))
+        assertNull(LedgerBudgets.limitForMonth(100, 202613, edits))
     }
 
     @Test fun partialPaymentsAndSavings() {
@@ -27,6 +33,10 @@ class LedgerPlanningTest {
         assertEquals(60L, LedgerSavings.balanceAfterChange(50, 10))
         assertNull(LedgerSavings.balanceAfterChange(50, -51))
         assertNull(LedgerSavings.balanceAfterChange(Long.MAX_VALUE, 1))
+        assertEquals(SavingsGoalProgress(0L, null), LedgerSavings.goalProgress(1_000L, 1_200L, 3))
+        assertEquals(SavingsGoalProgress(500L, null), LedgerSavings.goalProgress(1_000L, 500L, null))
+        assertEquals(SavingsGoalProgress(500L, 167L), LedgerSavings.goalProgress(1_000L, 500L, 3))
+        assertEquals(SavingsGoalProgress(500L, 500L), LedgerSavings.goalProgress(1_000L, 500L, 0))
     }
 
     @Test fun decimalAssetValuation() {

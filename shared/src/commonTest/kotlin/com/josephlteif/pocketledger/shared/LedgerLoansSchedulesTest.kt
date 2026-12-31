@@ -178,4 +178,32 @@ class LedgerLoansSchedulesTest {
         assertNull(LedgerSchedules.nextDate(CalendarDate(2025, 13, 1), RecurrenceFrequency.MONTHLY))
         assertNull(LedgerSchedules.nextDate(CalendarDate(2025, 4, 31), RecurrenceFrequency.YEARLY))
     }
+
+    @Test
+    fun expenseSplitRemainderHandlesMultiPrincipalAndConvertedRefunds() {
+        val rate = ExchangeRateSpec("USD", "LBP", "89500")
+        assertEquals(
+            2_000L,
+            LedgerLoans.expenseSplitRemainder(
+                paymentCurrency = "USD",
+                paymentMinorUnits = 10_000L,
+                principalCurrency = "USD",
+                principalMinorUnits = listOf(3_000L, 4_000L),
+                refunds = listOf(ExpenseSplitRefund("LBP", 895_000L)),
+                exchangeRate = rate,
+            ),
+        )
+        assertEquals(
+            0L,
+            LedgerLoans.expenseSplitRemainder("USD", 5_000L, "USD", listOf(5_000L), emptyList()),
+        )
+        assertNull(LedgerLoans.expenseSplitRemainder("USD", 5_000L, "EUR", listOf(1_000L), emptyList()))
+        assertNull(LedgerLoans.expenseSplitRemainder("USD", 5_000L, "USD", emptyList(), emptyList()))
+        assertNull(LedgerLoans.expenseSplitRemainder("USD", 5_000L, "USD", listOf(6_000L), emptyList()))
+        assertNull(
+            LedgerLoans.expenseSplitRemainder(
+                "USD", 5_000L, "USD", listOf(4_000L), listOf(ExpenseSplitRefund("USD", 1_500L)),
+            ),
+        )
+    }
 }

@@ -441,9 +441,16 @@ struct GetSavingsGoalProgressIntent: AppIntent {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: .now)
         let summaries = goals.map { goal in
-            let remainingUnits = max(goal.targetAmount.minorUnits - goal.currentAmount.minorUnits, 0)
-            let remaining = Money(currency: goal.targetAmount.currency, minorUnits: remainingUnits)
-            if remainingUnits == 0 {
+            let initialProgress = LedgerSavings.shared.goalProgress(
+                targetMinorUnits: goal.targetAmount.minorUnits,
+                currentMinorUnits: goal.currentAmount.minorUnits,
+                monthsRemaining: nil
+            )
+            let remaining = Money(
+                currency: goal.targetAmount.currency,
+                minorUnits: initialProgress.remainingMinorUnits
+            )
+            if initialProgress.remainingMinorUnits == 0 {
                 return "\(goal.name): complete at \(goal.targetAmount.formatted)."
             }
 
@@ -463,8 +470,14 @@ struct GetSavingsGoalProgressIntent: AppIntent {
 
             let monthDistance = calendar.dateComponents([.month], from: currentMonth, to: targetMonth).month ?? 0
             let monthsRemaining = max(monthDistance + 1, 1)
-            let divisor = Int64(monthsRemaining)
-            let monthlyUnits = remainingUnits / divisor + (remainingUnits % divisor == 0 ? 0 : 1)
+            let pacedProgress = LedgerSavings.shared.goalProgress(
+                targetMinorUnits: goal.targetAmount.minorUnits,
+                currentMinorUnits: goal.currentAmount.minorUnits,
+                monthsRemaining: KotlinInt(value: Int32(clamping: monthsRemaining))
+            )
+            guard let monthlyUnits = pacedProgress.monthlyPaceMinorUnits?.int64Value else {
+                return summary + "."
+            }
             let monthlyAmount = Money(currency: goal.targetAmount.currency, minorUnits: monthlyUnits)
             let monthLabel = monthsRemaining == 1 ? "month" : "months"
             return summary + ". Save at least \(monthlyAmount.formatted) per month for \(monthsRemaining) \(monthLabel) to reach it by then."

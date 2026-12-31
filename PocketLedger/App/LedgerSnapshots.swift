@@ -170,60 +170,26 @@ struct MetricsSnapshot {
         selectedCurrency: LedgerCurrency
     ) -> [MetricsCategorySnapshot] {
         guard let categoryID else { return [] }
-
-        var totals: [UUID: (title: String, amount: Int64, count: Int)] = [:]
-        for transaction in index.sortedTransactions {
-            guard transaction.kind == .expense,
-                  interval.contains(transaction.date),
-                  index.transactionMatchesCategory(
-                    transaction,
-                    selectedCategoryID: categoryID
-                  ),
-                  index.transactionCategoryIncludedInTotals(
-                    transaction,
-                    selectedCategoryID: categoryID
-                  ) else {
-                continue
-            }
-
-            let amounts = index.expenseAmountsByCategory(transaction, currency: selectedCurrency)
-            for (movementCategoryID, amount) in amounts where amount != 0 {
-                guard index.categoryMatches(movementCategoryID, selectedCategoryID: categoryID),
-                      let subcategoryID = index.directDescendantCategoryID(
-                        for: movementCategoryID,
-                        under: categoryID
-                      ) else {
-                    continue
-                }
-                let current = totals[subcategoryID]
-                    ?? (index.categoryName(for: subcategoryID), 0, 0)
-                totals[subcategoryID] = (
-                    current.title,
-                    current.amount + amount,
-                    current.count + 1
-                )
-            }
+        let metrics = LedgerSnapshotsEngine.shared.computeSubcategoryBreakdown(
+            transactions: sharedSnapshotTransactions(index),
+            parentCategoryId: categoryID.uuidString,
+            targetCurrency: selectedCurrency.rawValue,
+            startEpochMillis: interval.start.timeIntervalSince1970 * 1_000,
+            endEpochMillis: interval.end.timeIntervalSince1970 * 1_000,
+            categoriesById: sharedSnapshotCategories(index),
+            balanceAdjustmentOverride: sharedBalanceAdjustmentOverride(index)
+        )
+        return metrics.compactMap { item in
+            guard let idString = item.categoryId, let uuid = UUID(uuidString: idString) else { return nil }
+            return MetricsCategorySnapshot(
+                id: "detail-\(uuid.uuidString)-\(selectedCurrency.rawValue)",
+                categoryID: uuid,
+                title: item.title,
+                currency: selectedCurrency,
+                amount: item.amountMinorUnits,
+                count: Int(item.count)
+            )
         }
-
-        return totals
-            .map { categoryID, value in
-                (categoryID: categoryID, title: value.title, amount: value.amount, count: value.count)
-            }
-            .sorted { lhs, rhs in
-                if lhs.amount != rhs.amount { return lhs.amount > rhs.amount }
-                if lhs.title != rhs.title { return lhs.title < rhs.title }
-                return lhs.categoryID.uuidString < rhs.categoryID.uuidString
-            }
-            .map { value in
-                MetricsCategorySnapshot(
-                    id: "detail-\(value.categoryID.uuidString)-\(selectedCurrency.rawValue)",
-                    categoryID: value.categoryID,
-                    title: value.title,
-                    currency: selectedCurrency,
-                    amount: value.amount,
-                    count: value.count
-                )
-            }
     }
 }
 
@@ -312,27 +278,26 @@ struct BudgetTotal: Identifiable {
         _ rows: [(category: UUID?, path: String, spent: Money, allowance: Money)],
         index: LedgerIndex
     ) -> [BudgetTotal] {
-        LedgerCurrency.allCases.compactMap { currency in
-            let budgets = rows.filter { $0.allowance.currency == currency }
-            guard !budgets.isEmpty else { return nil }
-            let roots = budgets.filter { budget in
-                !budgets.contains { parent in
-                    if let childID = budget.category, let parentID = parent.category {
-                        return childID != parentID && index.categoryMatches(childID, selectedCategoryID: parentID)
-                    }
-                    return budget.path.hasPrefix(parent.path + " / ")
-                }
-            }
-            var seenCategories = Set<UUID>()
-            var seenPaths = Set<String>()
-            let spending = roots.reduce(Int64.zero) { sum, row in
-                let first = row.category.map { seenCategories.insert($0).inserted } ?? seenPaths.insert(row.path).inserted
-                return first ? sum + row.spent.minorUnits : sum
-            }
+        let sharedRows = rows.map { row in
+            BudgetTotalRow(
+                categoryId: row.category?.uuidString,
+                path: row.path,
+                currency: row.allowance.currency.rawValue,
+                spentMinorUnits: row.spent.minorUnits,
+                allowanceMinorUnits: row.allowance.minorUnits
+            )
+        }
+        let shared = LedgerSnapshotsEngine.shared.computeBudgetTotals(
+            rows: sharedRows,
+            currencies: LedgerCurrency.allCases.map(\.rawValue),
+            categoriesById: sharedSnapshotCategories(index)
+        )
+        return shared.compactMap { item in
+            guard let currency = LedgerCurrency(rawValue: item.currency) else { return nil }
             return BudgetTotal(
-                spent: Money(currency: currency, minorUnits: spending),
-                allowance: Money(currency: currency, minorUnits: roots.reduce(0) { $0 + $1.allowance.minorUnits }),
-                includesSubcategories: roots.count < budgets.count
+                spent: Money(currency: currency, minorUnits: item.spentMinorUnits),
+                allowance: Money(currency: currency, minorUnits: item.allowanceMinorUnits),
+                includesSubcategories: item.includesSubcategories
             )
         }
     }

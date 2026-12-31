@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import LedgerShared
 
 private func budgetStatusLines(in data: FinanceData) -> [String] {
     let month = Calendar.current.dateInterval(of: .month, for: .now)
@@ -8,10 +9,15 @@ private func budgetStatusLines(in data: FinanceData) -> [String] {
         let spent = financeBudgetSpent(budget, in: data, interval: month, using: index)
         let allowance = financeBudgetAllowance(budget, in: data, interval: month, using: index)
         let category = data.categories.first(where: { $0.id == budget.categoryID })?.name ?? "Uncategorized"
-        let remaining = Money(currency: budget.currency, minorUnits: allowance.minorUnits - spent.minorUnits)
-        let remainingText = remaining.minorUnits >= 0
-            ? "\(remaining.formatted) remaining"
-            : "\(Money(currency: budget.currency, minorUnits: -remaining.minorUnits).formatted) over"
+        let status = LedgerIntentQueries.shared.budgetStatus(
+            allowanceMinorUnits: allowance.minorUnits,
+            spentMinorUnits: spent.minorUnits
+        )
+        let remainingMinor = status?.remainingMinorUnits ?? (allowance.minorUnits - spent.minorUnits)
+        let isOver = status?.isOverBudget ?? (remainingMinor < 0)
+        let remainingText = isOver
+            ? "\(Money(currency: budget.currency, minorUnits: -remainingMinor).formatted) over"
+            : "\(Money(currency: budget.currency, minorUnits: remainingMinor).formatted) remaining"
         return "\(category): \(spent.formatted) of \(allowance.formatted), \(remainingText)"
     }
 }

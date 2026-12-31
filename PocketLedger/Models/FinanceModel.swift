@@ -147,40 +147,6 @@ struct Money: Codable, Equatable, Sendable {
         return Money(currency: currency, minorUnits: minor)
     }
 
-    func compactFormatted(locale: Locale = .current) -> String {
-        let rawAmount = abs(NSDecimalNumber(decimal: Decimal(minorUnits) / Decimal(currency.minorUnitScale)).doubleValue)
-        let (scaledAmount, suffix): (Double, String) = {
-            switch rawAmount {
-            case 1_000_000_000...:
-                return (rawAmount / 1_000_000_000, "B")
-            case 1_000_000...:
-                return (rawAmount / 1_000_000, "M")
-            case 1_000...:
-                return (rawAmount / 1_000, "K")
-            default:
-                return (rawAmount, "")
-            }
-        }()
-
-        let formatter = NumberFormatter()
-        formatter.locale = locale
-        formatter.numberStyle = .decimal
-        formatter.minimumFractionDigits = 0
-        formatter.maximumFractionDigits = suffix.isEmpty ? currency.fractionDigits : 1
-        let number = formatter.string(from: NSNumber(value: scaledAmount)) ?? String(scaledAmount)
-        let sign = minorUnits < 0 ? "-" : ""
-        let prefix: String
-        switch currency {
-        case .usd:
-            prefix = "$"
-        case .lbp:
-            prefix = "LBP "
-        case .eur:
-            prefix = "€"
-        }
-        return "\(sign)\(prefix)\(number)\(suffix)"
-    }
-
     static func parse(_ rawValue: String, currency: LedgerCurrency, locale: Locale = .current) -> Money? {
         let groupingSeparator = locale.groupingSeparator ?? ","
         let decimalSeparator = locale.decimalSeparator ?? "."
@@ -1386,11 +1352,21 @@ struct LedgerBudget: Identifiable, Codable, Equatable {
     }
 
     func limit(for date: Date, calendar: Calendar = .current) -> Money {
-        let changes = (limitChanges ?? []).compactMap { change -> (date: Date, amount: Int64)? in
-            guard let month = calendar.date(from: change.month), month <= date else { return nil }
-            return (month, change.minorUnits)
+        var gregorian = calendar.identifier == .gregorian ? calendar : Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        func monthKey(_ value: Date) -> Int32 {
+            Int32(gregorian.component(.year, from: value) * 100 + gregorian.component(.month, from: value))
         }
-        let amount = changes.max { $0.date < $1.date }?.amount ?? monthlyLimit.minorUnits
+        var changes: [KotlinInt: KotlinLong] = [:]
+        for change in limitChanges ?? [] {
+            guard let changeDate = gregorian.date(from: change.month) else { continue }
+            changes[KotlinInt(value: monthKey(changeDate))] = KotlinLong(longLong: change.minorUnits)
+        }
+        let amount = LedgerBudgets.shared.limitForMonth(
+            initialLimit: monthlyLimit.minorUnits,
+            month: monthKey(date),
+            limitChanges: changes
+        )?.int64Value ?? monthlyLimit.minorUnits
         return Money(currency: currency, minorUnits: amount)
     }
 
@@ -1527,39 +1503,31 @@ func financeExpenseSplitRemainder(
     refunds: [MoneyMovement],
     exchangeRate: ExchangeRate?
 ) -> Money? {
-    guard let currency = principals.first?.currency else { return nil }
-    var principalTotal: Int64 = 0
-    for principal in principals {
-        guard principal.currency == currency, principal.minorUnits > 0 else { return nil }
-        let (sum, overflow) = principalTotal.addingReportingOverflow(principal.minorUnits)
-        guard !overflow else { return nil }
-        principalTotal = sum
+    guard let currency = principals.first?.currency,
+          principals.allSatisfy({ $0.currency == currency }) else {
+        return nil
     }
-    guard payment.currency == currency,
-          principalTotal > 0, principalTotal <= payment.minorUnits else { return nil }
-    var remaining = payment.minorUnits - principalTotal
-    for refund in refunds {
-        guard let amount = financeConvertedMinorUnits(refund.money, to: payment.currency, using: exchangeRate),
-              amount >= 0, amount <= remaining else { return nil }
-        remaining -= amount
+    let sharedRate = exchangeRate.map {
+        ExchangeRateSpec(
+            baseCurrency: $0.baseCurrency.rawValue,
+            quoteCurrency: $0.quoteCurrency.rawValue,
+            quoteUnitsPerBaseUnit: NSDecimalNumber(decimal: $0.quoteUnitsPerBaseUnit).stringValue
+        )
+    }
+    let sharedRefunds = refunds.map {
+        ExpenseSplitRefund(currency: $0.money.currency.rawValue, minorUnits: $0.money.minorUnits)
+    }
+    guard let remaining = LedgerLoans.shared.expenseSplitRemainder(
+        paymentCurrency: payment.currency.rawValue,
+        paymentMinorUnits: payment.minorUnits,
+        principalCurrency: currency.rawValue,
+        principalMinorUnits: principals.map { KotlinLong(longLong: $0.minorUnits) },
+        refunds: sharedRefunds,
+        exchangeRate: sharedRate
+    )?.int64Value else {
+        return nil
     }
     return Money(currency: payment.currency, minorUnits: remaining)
-}
-
-func financeBudgetSpent(
-    _ budget: LedgerBudget,
-    in data: FinanceData,
-    interval: DateInterval? = nil
-) -> Money {
-    financeBudgetSpent(budget, in: data, interval: interval, using: LedgerIndex(data: data))
-}
-
-func financeBudgetAllowance(
-    _ budget: LedgerBudget,
-    in data: FinanceData,
-    interval: DateInterval? = nil
-) -> Money {
-    financeBudgetAllowance(budget, in: data, interval: interval, using: LedgerIndex(data: data))
 }
 
 struct LedgerTemplate: Identifiable, Codable, Equatable {

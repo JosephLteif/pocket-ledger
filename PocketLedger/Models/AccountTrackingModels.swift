@@ -88,7 +88,37 @@ struct MetalPurchase: Identifiable, Codable, Equatable {
     var remainingQuantity: Decimal { remainingWeightGrams / (weightPerItem * unit.gramsPerUnit) }
     var pureWeightGrams: Decimal { remainingWeightGrams * purity }
     var remainingCost: Money {
-        Money(currency: totalCost.currency, minorUnits: totalCost.minorUnits - sales.reduce(0) { $0 + $1.cost.minorUnits })
+        let lot = LedgerShared.LedgerMetalLot(
+            id: id.uuidString,
+            accountId: "",
+            metal: metal.rawValue,
+            quantity: NSDecimalNumber(decimal: quantity).stringValue,
+            weightPerItem: NSDecimalNumber(decimal: weightPerItem).stringValue,
+            unit: unit.rawValue,
+            purity: NSDecimalNumber(decimal: purity).stringValue,
+            totalCostMinor: totalCost.minorUnits,
+            currency: totalCost.currency.rawValue
+        )
+        let sharedSales = sales.map { sale in
+            LedgerShared.LedgerMetalSale(
+                purchaseId: id.uuidString,
+                weightGrams: NSDecimalNumber(decimal: sale.weightGrams).stringValue,
+                proceedsMinor: sale.proceeds.minorUnits,
+                costMinor: sale.cost.minorUnits
+            )
+        }
+        let snapshot = LedgerShared.LedgerAssetSnapshot(
+            metalPurchases: [lot],
+            metalSales: sharedSales,
+            metalPrices: [],
+            metalQuotes: [],
+            exchangeRates: [],
+            investmentEntries: []
+        )
+        return Money(
+            currency: totalCost.currency,
+            minorUnits: LedgerAssets.shared.remainingCostMinor(purchase: lot, snapshot: snapshot)
+        )
     }
 }
 

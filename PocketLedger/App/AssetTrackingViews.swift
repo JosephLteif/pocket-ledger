@@ -1,5 +1,6 @@
 import SwiftUI
 import Charts
+import LedgerShared
 
 private struct PhysicalAssetGainHistoryPoint: Identifiable {
     let date: Date
@@ -992,19 +993,15 @@ private struct MetalPurchaseEditor: View {
                 Section("Purity") {
                     if metal == .gold {
                         Menu("Gold karat presets") {
-                            Button("24K · 999") { purity = "999" }
-                            Button("22K") { purity = assetDecimalInput(Decimal(22) / 24 * 1000) }
-                            Button("21K · 875") { purity = "875" }
-                            Button("18K · 750") { purity = "750" }
-                            Button("14K") { purity = assetDecimalInput(Decimal(14) / 24 * 1000) }
-                            Button("9K · 375") { purity = "375" }
+                            ForEach(LedgerAssets.shared.goldPurityPresets, id: \.label) { preset in
+                                Button(preset.label) { purity = preset.finenessText }
+                            }
                         }
                     } else {
                         Menu("Silver fineness presets") {
-                            Button("999 · Fine silver") { purity = "999" }
-                            Button("925 · Sterling silver") { purity = "925" }
-                            Button("900 · Coin silver") { purity = "900" }
-                            Button("800") { purity = "800" }
+                            ForEach(LedgerAssets.shared.silverPurityPresets, id: \.label) { preset in
+                                Button(preset.label) { purity = preset.finenessText }
+                            }
                         }
                     }
                     TextField("Fineness out of 1,000", text: $purity).keyboardType(.decimalPad)

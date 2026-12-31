@@ -28,6 +28,16 @@ enum FinanceAssetTracking {
         return Decimal(price.doubleValue)
     }
 
+    static func lotValuation(account: Account, purchase: MetalPurchase, data: FinanceData) -> Money? {
+        let snapshot = sharedSnapshot(account: account, data: data)
+        let lot = sharedMetalPurchases([purchase], accountID: account.id.uuidString)[0]
+        guard let minor = LedgerAssets.shared.lotEstimatedValueMinor(
+            purchase: lot,
+            snapshot: snapshot
+        )?.int64Value else { return nil }
+        return Money(currency: account.currency, minorUnits: minor)
+    }
+
     static func valuation(account: Account, recordedBalance: Money, data: FinanceData) -> Money {
         return Money(
             currency: account.currency,

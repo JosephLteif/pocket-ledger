@@ -86,6 +86,21 @@ data class SnapshotAttentionCounts(
     val nearLimitBudgets: Long,
 )
 
+data class BudgetTotalRow(
+    val categoryId: String?,
+    val path: String,
+    val currency: String,
+    val spentMinorUnits: Long,
+    val allowanceMinorUnits: Long,
+)
+
+data class BudgetCurrencyTotal(
+    val currency: String,
+    val spentMinorUnits: Long,
+    val allowanceMinorUnits: Long,
+    val includesSubcategories: Boolean,
+)
+
 private data class AmountCount(var amount: Long = 0L, var count: Long = 0L)
 private data class ProjectionKey(val dateEpochMillis: Double, val currency: String)
 private data class MetricsTotals(
@@ -231,6 +246,79 @@ object LedgerSnapshotsEngine {
             uncategorized, transfers, overdue.size.toLong(), overdue.count { !it.isEnabled }.toLong(),
             due, over, budgets.count { it.isProjectedOverBudget }.toLong(), budgets.count { it.isNearLimit }.toLong(),
         )
+    }
+
+    fun computeSubcategoryBreakdown(
+        transactions: List<SnapshotTransaction>,
+        parentCategoryId: String,
+        targetCurrency: String,
+        startEpochMillis: Double,
+        endEpochMillis: Double,
+        categoriesById: Map<String, CategoryNode>,
+        balanceAdjustmentOverride: Boolean? = null,
+    ): List<SnapshotCategoryMetric> {
+        val totals = linkedMapOf<String?, AmountCount>()
+        for (transaction in transactions) {
+            if (transaction.kind != "expense" ||
+                transaction.dateEpochMillis < startEpochMillis ||
+                transaction.dateEpochMillis >= endEpochMillis
+            ) continue
+            for (amount in expenseAmounts(transaction, targetCurrency, categoriesById, balanceAdjustmentOverride)) {
+                if (amount.minorUnits == 0L) continue
+                val childId = directDescendantCategoryId(amount.categoryId, parentCategoryId, categoriesById) ?: continue
+                val entry = totals.getOrPut(childId) { AmountCount() }
+                entry.amount += amount.minorUnits
+                entry.count += 1L
+            }
+        }
+        return categoryMetrics(totals, categoriesById)
+    }
+
+    fun computeBudgetTotals(
+        rows: List<BudgetTotalRow>,
+        currencies: List<String>,
+        categoriesById: Map<String, CategoryNode>,
+    ): List<BudgetCurrencyTotal> = currencies.mapNotNull { currency ->
+        val budgets = rows.filter { it.currency == currency }
+        if (budgets.isEmpty()) return@mapNotNull null
+        val roots = budgets.filter { budget ->
+            budgets.none { parent -> isDescendantBudget(budget, parent, categoriesById) }
+        }
+        val seenCategories = hashSetOf<String>()
+        val seenPaths = hashSetOf<String>()
+        val spent = roots.fold(0L) { sum, row ->
+            val first = row.categoryId?.let { seenCategories.add(it) } ?: seenPaths.add(row.path)
+            if (first) sum + row.spentMinorUnits else sum
+        }
+        BudgetCurrencyTotal(
+            currency = currency,
+            spentMinorUnits = spent,
+            allowanceMinorUnits = roots.sumOf { it.allowanceMinorUnits },
+            includesSubcategories = roots.size < budgets.size,
+        )
+    }
+
+    private fun directDescendantCategoryId(
+        categoryId: String?,
+        ancestorId: String,
+        categoriesById: Map<String, CategoryNode>,
+    ): String? {
+        if (categoryId == null) return null
+        val ancestors = LedgerCategories.ancestors(categoryId, categoriesById)
+        val ancestorIndex = ancestors.indexOf(ancestorId)
+        return if (ancestorIndex > 0) ancestors[ancestorIndex - 1] else null
+    }
+
+    private fun isDescendantBudget(
+        budget: BudgetTotalRow,
+        parent: BudgetTotalRow,
+        categoriesById: Map<String, CategoryNode>,
+    ): Boolean {
+        if (budget.categoryId != null && parent.categoryId != null) {
+            return budget.categoryId != parent.categoryId &&
+                LedgerCategories.matches(budget.categoryId, parent.categoryId, categoriesById)
+        }
+        return budget.path.startsWith("${parent.path} / ")
     }
 
     private fun isIncludedTransaction(

@@ -13,7 +13,35 @@ data class LoanRecord(
     val settledMinorUnits: Long,
 )
 
+data class ExpenseSplitRefund(
+    val currency: String,
+    val minorUnits: Long,
+)
+
 object LedgerLoans {
+    fun expenseSplitRemainder(
+        paymentCurrency: String,
+        paymentMinorUnits: Long,
+        principalCurrency: String,
+        principalMinorUnits: List<Long>,
+        refunds: List<ExpenseSplitRefund>,
+        exchangeRate: ExchangeRateSpec? = null,
+    ): Long? {
+        if (principalMinorUnits.isEmpty() || paymentCurrency != principalCurrency) return null
+        if (principalMinorUnits.any { it <= 0L }) return null
+        val principalTotal = LedgerTotals.sumMinorUnits(principalMinorUnits) ?: return null
+        if (principalTotal <= 0L || principalTotal > paymentMinorUnits) return null
+        var remaining = paymentMinorUnits - principalTotal
+        for (refund in refunds) {
+            val amount = LedgerConversion.convertMinorUnits(
+                refund.minorUnits, refund.currency, paymentCurrency, exchangeRate,
+            ) ?: return null
+            if (amount < 0L || amount > remaining) return null
+            remaining -= amount
+        }
+        return remaining
+    }
+
     fun settledAfterPayment(principal: Long, settled: Long, payment: Long): Long? {
         val remaining = outstandingMinorUnits(principal, settled) ?: return null
         if (payment <= 0L || payment > remaining) return null

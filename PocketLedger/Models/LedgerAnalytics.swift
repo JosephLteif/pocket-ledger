@@ -2,12 +2,6 @@ import Foundation
 import LedgerShared
 
 struct LedgerIndex {
-    struct MonthCategoryCurrencyKey: Hashable {
-        let monthStart: Date
-        let categoryID: UUID?
-        let currency: LedgerCurrency
-    }
-
     let accountsByID: [UUID: Account]
     let loansByID: [UUID: Loan]
     let categoriesByID: [UUID: LedgerCategory]
@@ -21,10 +15,9 @@ struct LedgerIndex {
     let sortedTransactions: [LedgerTransaction]
     let balancesByAccountID: [UUID: Int64]
     let valuationData: FinanceData
-    let expenseTotalsByMonthCategoryCurrency: [MonthCategoryCurrencyKey: Int64]
     private let sharedCategories: [String: CategoryNode]
 
-    init(data: FinanceData, calendar: Calendar = .current) {
+    init(data: FinanceData, calendar _: Calendar = .current) {
         valuationData = data
         let accountsByID = Dictionary(uniqueKeysWithValues: data.accounts.map { ($0.id, $0) })
         let loansByID = Dictionary(uniqueKeysWithValues: data.loans.map { ($0.id, $0) })
@@ -106,14 +99,6 @@ struct LedgerIndex {
             balancesByAccountID[account.id] = sharedBalances?[account.id.uuidString]?.int64Value ?? account.openingBalance.minorUnits
         }
         self.balancesByAccountID = balancesByAccountID
-
-        self.expenseTotalsByMonthCategoryCurrency = Self.makeExpenseTotals(
-            transactions: data.transactions,
-            accountsByID: accountsByID,
-            categoriesByID: categoriesByID,
-            categoryAncestorsByID: categoryAncestorsByID,
-            calendar: calendar
-        )
     }
 
     func account(with id: UUID) -> Account? {
@@ -126,19 +111,6 @@ struct LedgerIndex {
 
     func includesInTotals(accountID: UUID) -> Bool {
         accountsByID[accountID] == nil || includedAccountIDs.contains(accountID)
-    }
-
-    func transactionHasIncludedAccount(_ transaction: LedgerTransaction) -> Bool {
-        let movements: [MoneyMovement]
-        switch transaction.kind {
-        case .expense:
-            movements = transaction.outflows
-        case .income:
-            movements = transaction.inflows
-        case .transfer:
-            movements = transaction.outflows + transaction.inflows
-        }
-        return movements.contains { includesInTotals(accountID: $0.accountID) }
     }
 
     private var balanceAdjustmentOverride: Bool?
@@ -209,24 +181,6 @@ struct LedgerIndex {
     func categoryName(for categoryID: UUID?) -> String {
         guard let categoryID else { return "Uncategorized" }
         return categoriesByID[categoryID]?.name ?? "Uncategorized"
-    }
-
-    func topLevelCategoryID(for categoryID: UUID?) -> UUID? {
-        guard let categoryID else { return nil }
-        return categoryAncestorsByID[categoryID]?.last
-    }
-
-    func directDescendantCategoryID(
-        for categoryID: UUID?,
-        under ancestorID: UUID
-    ) -> UUID? {
-        guard let categoryID,
-              let ancestors = categoryAncestorsByID[categoryID],
-              let ancestorIndex = ancestors.firstIndex(of: ancestorID),
-              ancestorIndex > 0 else {
-            return nil
-        }
-        return ancestors[ancestorIndex - 1]
     }
 
     func categorySystemImage(for categoryID: UUID?) -> String {
@@ -357,22 +311,6 @@ struct LedgerIndex {
         )
     }
 
-    func monthlyExpenseTotals(
-        for date: Date,
-        calendar: Calendar = .current
-    ) -> [LedgerCurrency: Int64] {
-        guard let interval = calendar.dateInterval(of: .month, for: date) else { return [:] }
-        return LedgerCurrency.allCases.reduce(into: [LedgerCurrency: Int64]()) { result, currency in
-            let total = dataForMonth(
-                interval.start,
-                categoryID: nil,
-                currency: currency,
-                calendar: calendar
-            )
-            result[currency] = total
-        }
-    }
-
     func budgetSpent(
         _ budget: LedgerBudget,
         interval: DateInterval,
@@ -401,61 +339,6 @@ struct LedgerIndex {
         )
         return Money(currency: currency, minorUnits: total)
     }
-
-    func dataForMonth(
-        _ monthStart: Date,
-        categoryID: UUID?,
-        currency: LedgerCurrency,
-        calendar: Calendar = .current
-    ) -> Int64 {
-        let key = MonthCategoryCurrencyKey(
-            monthStart: calendar.dateInterval(of: .month, for: monthStart)?.start ?? monthStart,
-            categoryID: categoryID,
-            currency: currency
-        )
-        if categoryID != nil {
-            return expenseTotalsByMonthCategoryCurrency[key] ?? 0
-        }
-
-        return expenseTotalsByMonthCategoryCurrency
-            .filter { $0.key.monthStart == key.monthStart && $0.key.currency == currency }
-            .reduce(Int64.zero) { $0 + $1.value }
-    }
-
-    private static func makeExpenseTotals(
-        transactions: [LedgerTransaction],
-        accountsByID: [UUID: Account],
-        categoriesByID: [UUID: LedgerCategory],
-        categoryAncestorsByID: [UUID: [UUID]],
-        calendar: Calendar
-    ) -> [MonthCategoryCurrencyKey: Int64] {
-        var totals: [MonthCategoryCurrencyKey: Int64] = [:]
-        for transaction in transactions where transaction.kind == .expense {
-            guard let monthStart = calendar.dateInterval(of: .month, for: transaction.date)?.start else {
-                continue
-            }
-
-            for currency in LedgerCurrency.allCases {
-                let amounts = expenseAmountsByCategory(
-                    transaction,
-                    currency: currency,
-                    accountsByID: accountsByID,
-                    categoriesByID: categoriesByID,
-                    categoryAncestorsByID: categoryAncestorsByID
-                )
-                for (categoryID, amount) in amounts where amount != 0 {
-                    let key = MonthCategoryCurrencyKey(
-                        monthStart: monthStart,
-                        categoryID: categoryID,
-                        currency: currency
-                    )
-                    totals[key, default: 0] += amount
-                }
-            }
-        }
-        return totals
-    }
-
 
     private static func expenseAmountsByCategory(
         _ transaction: LedgerTransaction,

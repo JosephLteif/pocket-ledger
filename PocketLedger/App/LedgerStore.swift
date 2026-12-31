@@ -163,28 +163,6 @@ final class LedgerStore: ObservableObject {
         ledgerIndex.activeCategories
     }
 
-    var monthTransactionCount: Int {
-        ledgerIndex.sortedTransactions.filter { transaction in
-            transaction.date >= monthStart && transactionHasIncludedAccount(transaction)
-        }.count
-    }
-
-    var topCategoryThisMonth: String? {
-        var counts: [UUID: Int] = [:]
-        for transaction in ledgerIndex.sortedTransactions where transaction.kind == .expense
-            && transaction.date >= monthStart
-            && ledgerIndex.categoryIncludedInTotals(transaction.categoryID)
-            && transaction.outflows.contains(where: { includesInTotals(accountID: $0.accountID) }) {
-            guard let categoryID = transaction.categoryID else { continue }
-            counts[categoryID, default: 0] += 1
-        }
-
-        guard let categoryID = counts.max(by: { $0.value < $1.value })?.key else {
-            return nil
-        }
-        return categoryPath(for: categoryID)
-    }
-
     @discardableResult
     func addTransaction(_ transaction: LedgerTransaction) -> Bool {
         guard validate(transaction, requireDistinctTransferAccounts: true) else { return false }
@@ -1742,21 +1720,6 @@ final class LedgerStore: ObservableObject {
         financeBudgetAllowance(budget, in: data, interval: interval, using: ledgerIndex)
     }
 
-    func budgetProjection(_ budget: LedgerBudget, on date: Date = .now) -> Money {
-        let spent = budgetSpent(budget)
-        let allowance = budgetAllowance(budget)
-        let calendar = Calendar.current
-        let dayCount = calendar.range(of: .day, in: .month, for: date)?.count ?? 30
-        let elapsedDay = calendar.component(.day, from: date)
-        let metrics = LedgerSnapshotsEngine.shared.computeBudgetSummaryMetrics(
-            spentMinorUnits: spent.minorUnits,
-            allowanceMinorUnits: allowance.minorUnits,
-            elapsedDay: Int64(elapsedDay),
-            daysInMonth: Int64(dayCount)
-        )
-        return Money(currency: budget.currency, minorUnits: metrics.projectedMinorUnits)
-    }
-
     func exchangeRate(base: LedgerCurrency, quote: LedgerCurrency) -> ExchangeRate? {
         guard base != quote else { return nil }
 
@@ -2099,12 +2062,6 @@ final class LedgerStore: ObservableObject {
         ledgerIndex.includesInTotals(accountID: accountID)
     }
 
-    func transactionHasIncludedAccount(_ transaction: LedgerTransaction) -> Bool {
-        (transaction.outflows + transaction.inflows).contains {
-            includesInTotals(accountID: $0.accountID)
-        }
-    }
-
     func balance(for account: Account) -> Money {
         ledgerIndex.balance(for: account)
     }
@@ -2124,8 +2081,7 @@ final class LedgerStore: ObservableObject {
     }
 
     func metalValuation(account: Account, purchase: MetalPurchase) -> Money? {
-        guard let price = metalPricePerGram(account: account, metal: purchase.metal) else { return nil }
-        return try? FinanceAssetTracking.money(purchase.pureWeightGrams * price, currency: account.currency)
+        FinanceAssetTracking.lotValuation(account: account, purchase: purchase, data: data)
     }
 
     func metalQuoteDescription(account: Account, metal: PreciousMetal) -> String {
@@ -2369,10 +2325,6 @@ final class LedgerStore: ObservableObject {
         )
     }
 
-    func monthlyExpenseTotals() -> [LedgerCurrency: Int64] {
-        ledgerIndex.monthlyExpenseTotals(for: .now)
-    }
-
     func categoryPath(for categoryID: UUID?) -> String {
         ledgerIndex.categoryPath(for: categoryID)
     }
@@ -2406,42 +2358,15 @@ final class LedgerStore: ObservableObject {
         })
     }
 
-    private func sharedRecurrenceFrequency(_ frequency: ScheduleFrequency) -> RecurrenceFrequency {
-        switch frequency {
-        case .once: .once
-        case .daily: .daily
-        case .weekly: .weekly
-        case .monthly: .monthly
-        case .yearly: .yearly
-        }
-    }
-
     private func nextScheduledOccurrence(
         after date: Date,
         schedule: ScheduledTransaction,
         calendar: Calendar
     ) -> Date? {
-        guard calendar.identifier == .gregorian, calendar.component(.year, from: date) >= 1583 else {
-            return schedule.nextOccurrence(after: date, calendar: calendar)
+        guard let nextDate = schedule.nextOccurrence(after: date, calendar: calendar),
+              nextDate > date else {
+            return nil
         }
-        let start = CalendarDate(
-            year: Int32(calendar.component(.year, from: date)),
-            month: Int32(calendar.component(.month, from: date)),
-            day: Int32(calendar.component(.day, from: date))
-        )
-        let frequency = sharedRecurrenceFrequency(schedule.frequency)
-        let monthlyRule: MonthlyRecurrenceRule = schedule.monthlyRule == .lastDayOfMonth ? .lastDayOfMonth : .dayOfMonth
-        guard let next = LedgerStoreReducers.shared.nextScheduleOccurrence(
-            after: start,
-            frequency: frequency,
-            monthlyDay: Int32(schedule.recurrenceDay),
-            monthlyRule: monthlyRule
-        ) else { return nil }
-        var components = calendar.dateComponents([.hour, .minute, .second, .nanosecond], from: date)
-        components.year = Int(next.year)
-        components.month = Int(next.month)
-        components.day = Int(next.day)
-        guard let nextDate = calendar.date(from: components), nextDate > date else { return nil }
         return nextDate
     }
 
@@ -2514,10 +2439,6 @@ final class LedgerStore: ObservableObject {
         if outflowText.isEmpty { return "+ \(inflowText)" }
         if inflowText.isEmpty { return "− \(outflowText)" }
         return "\(outflowText)  →  \(inflowText)"
-    }
-
-    private var monthStart: Date {
-        Calendar.current.dateInterval(of: .month, for: .now)?.start ?? .distantPast
     }
 
     @discardableResult

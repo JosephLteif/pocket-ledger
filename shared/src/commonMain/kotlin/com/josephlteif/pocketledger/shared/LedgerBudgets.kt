@@ -22,6 +22,17 @@ data class MonthlyBudget(
 )
 
 object LedgerBudgets {
+    /** Resolves the effective monthly limit for YYYYMM [month] using the latest edit at or before [month]. */
+    fun limitForMonth(
+        initialLimit: Long,
+        month: Int,
+        limitChanges: Map<Int, Long>,
+    ): Long? {
+        if (initialLimit < 0L || month !in 101..999912 || month % 100 !in 1..12) return null
+        val effective = limitChanges.keys.filter { it <= month }.maxOrNull()?.let { limitChanges[it] } ?: initialLimit
+        return effective.takeIf { it >= 0L }
+    }
+
     /** Calendar months are YYYYMM. A later edit supersedes earlier edits from its month onward. */
     fun monthlyBudget(
         initialLimit: Long,

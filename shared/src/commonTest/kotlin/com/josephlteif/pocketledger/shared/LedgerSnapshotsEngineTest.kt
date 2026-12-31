@@ -149,6 +149,54 @@ class LedgerSnapshotsEngineTest {
         assertEquals("projected-over", metrics.status)
     }
 
+    @Test
+    fun subcategoryBreakdownAggregatesDirectChildrenOnly() {
+        val tree = listOf(
+            CategoryNode("food", "Food"),
+            CategoryNode("dining", "Dining", parentId = "food"),
+            CategoryNode("coffee", "Coffee", parentId = "dining"),
+            CategoryNode("groceries", "Groceries", parentId = "food"),
+        ).associateBy { it.id }
+        val transactions = listOf(
+            expense("t1", 10.0, "coffee", listOf(move("cash", "USD", 400, "coffee"))),
+            expense("t2", 20.0, "dining", listOf(move("cash", "USD", 600, "dining"))),
+            expense("t3", 30.0, "groceries", listOf(move("cash", "USD", 700, "groceries"))),
+            expense("t4", 40.0, "food", listOf(move("cash", "USD", 900, "food"))),
+        )
+
+        val breakdown = LedgerSnapshotsEngine.computeSubcategoryBreakdown(
+            transactions = transactions,
+            parentCategoryId = "food",
+            targetCurrency = "USD",
+            startEpochMillis = 0.0,
+            endEpochMillis = 100.0,
+            categoriesById = tree,
+        )
+
+        assertEquals(listOf("dining", "groceries"), breakdown.map { it.categoryId })
+        assertEquals(listOf(1_000L, 700L), breakdown.map { it.amountMinorUnits })
+        assertEquals(listOf(2L, 1L), breakdown.map { it.count })
+    }
+
+    @Test
+    fun budgetTotalsExcludeSubcategoryBudgetsAndDeduplicateRootSpending() {
+        val rows = listOf(
+            BudgetTotalRow("food", "Food", "USD", 600L, 1_000L),
+            BudgetTotalRow("dining", "Food / Dining", "USD", 250L, 400L),
+            BudgetTotalRow("other", "Other", "USD", 300L, 500L),
+            BudgetTotalRow("food", "Food", "USD", 600L, 200L),
+        )
+
+        val totals = LedgerSnapshotsEngine.computeBudgetTotals(rows, listOf("USD", "EUR"), categories)
+
+        assertEquals(1, totals.size)
+        val usd = totals.single()
+        assertEquals("USD", usd.currency)
+        assertEquals(900L, usd.spentMinorUnits)
+        assertEquals(1_700L, usd.allowanceMinorUnits)
+        assertTrue(usd.includesSubcategories)
+    }
+
     private fun expense(
         id: String,
         date: Double,

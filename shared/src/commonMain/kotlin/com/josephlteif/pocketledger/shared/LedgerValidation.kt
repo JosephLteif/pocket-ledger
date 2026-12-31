@@ -194,11 +194,47 @@ data class ValidationLedgerIssue(
 )
 
 object LedgerValidation {
+    fun invalidTransactions(
+        snapshot: ValidationLedgerSnapshot,
+        allowArchivedReferences: Boolean = true,
+    ): List<ValidationLedgerIssue> {
+        val attachmentSet = snapshot.attachmentIds.toSet()
+        return snapshot.transactions.mapIndexedNotNull { index, transaction ->
+            validateTransaction(
+                transaction = transaction,
+                snapshot = snapshot,
+                allowArchivedReferences = allowArchivedReferences,
+                requireDistinctTransferAccounts = false,
+                attachmentIdSet = attachmentSet,
+            )?.let { error ->
+                ValidationLedgerIssue(
+                    code = ValidationLedgerErrorCode.INVALID_TRANSACTION,
+                    index = index,
+                    transactionError = error,
+                )
+            }
+        }
+    }
+
     fun validateTransaction(
         transaction: ValidationTransaction,
         snapshot: ValidationLedgerSnapshot,
         allowArchivedReferences: Boolean = false,
         requireDistinctTransferAccounts: Boolean = false,
+    ): TransactionValidationError? = validateTransaction(
+        transaction = transaction,
+        snapshot = snapshot,
+        allowArchivedReferences = allowArchivedReferences,
+        requireDistinctTransferAccounts = requireDistinctTransferAccounts,
+        attachmentIdSet = null,
+    )
+
+    private fun validateTransaction(
+        transaction: ValidationTransaction,
+        snapshot: ValidationLedgerSnapshot,
+        allowArchivedReferences: Boolean,
+        requireDistinctTransferAccounts: Boolean,
+        attachmentIdSet: Set<String>?,
     ): TransactionValidationError? {
         if (transaction.hasLoanActivity && !isValidLoanActivity(transaction, snapshot)) {
             return TransactionValidationError.INVALID_LOAN_ACTIVITY
@@ -212,7 +248,8 @@ object LedgerValidation {
         validateKind(transaction, snapshot, allowArchivedReferences)?.let { return it }
         if (transaction.amountDue?.minorUnits?.let { it <= 0L } == true) return TransactionValidationError.INVALID_AMOUNT_DUE
         if (!isValidChange(transaction.changeAdjustment)) return TransactionValidationError.INVALID_CHANGE
-        if (!snapshot.attachmentIds.toSet().containsAll(transaction.attachmentIds)) {
+        val validAttachments = attachmentIdSet ?: snapshot.attachmentIds.toSet()
+        if (!validAttachments.containsAll(transaction.attachmentIds)) {
             return TransactionValidationError.MISSING_ATTACHMENT
         }
         return validateTransfer(transaction, requireDistinctTransferAccounts)

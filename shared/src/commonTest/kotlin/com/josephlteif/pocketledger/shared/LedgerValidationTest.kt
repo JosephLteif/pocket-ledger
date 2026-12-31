@@ -210,4 +210,23 @@ class LedgerValidationTest {
         loanActivity = ValidationLoanActivity.FUNDING, loanFundingMethod = ValidationLoanFundingMethod.EXPENSE_SPLIT,
         loanFundingAllocations = listOf(ValidationLoanAllocation("loan", money(units = 2_000))),
     )
+
+    @Test
+    fun invalidTransactionsReportsAllFailingIndexesInSinglePass() {
+        val valid = ValidationTransaction("ok", 1.0, ValidationTransactionKind.EXPENSE, outflows = listOf(movement()))
+        val missingAccount = ValidationTransaction("bad-1", 2.0, ValidationTransactionKind.EXPENSE, outflows = listOf(movement(accountId = "missing")))
+        val empty = ValidationTransaction("bad-2", 3.0, ValidationTransactionKind.EXPENSE)
+        val snapshot = ValidationLedgerSnapshot(
+            accounts = listOf(ValidationAccount("cash", "Cash", ValidationAccountType.CASH, "USD", money(units = 0))),
+            categories = emptyList(),
+            transactions = listOf(valid, missingAccount, empty),
+        )
+
+        val issues = LedgerValidation.invalidTransactions(snapshot)
+        assertEquals(2, issues.size)
+        assertEquals(1, issues[0].index)
+        assertEquals(TransactionValidationError.MISSING_MOVEMENT_ACCOUNT, issues[0].transactionError)
+        assertEquals(2, issues[1].index)
+        assertEquals(TransactionValidationError.NO_MOVEMENTS, issues[1].transactionError)
+    }
 }

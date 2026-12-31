@@ -53,11 +53,14 @@ enum LedgerBackupCodec {
     }
 
     private static func validateBackupEnvelope(_ data: Data, format: String, version: Int) throws {
-        guard LedgerShared.LedgerBackupCodec.shared.validateBackupEnvelope(
-            format: format,
-            version: Int32(version),
-            payloadJson: String(decoding: data, as: UTF8.self)
-        ) else {
+        let isValid = autoreleasepool {
+            LedgerShared.LedgerBackupCodec.shared.validateBackupEnvelope(
+                format: format,
+                version: Int32(version),
+                payloadJson: String(decoding: data, as: UTF8.self)
+            )
+        }
+        guard isValid else {
             throw BackupError(message: "This Pocket Ledger backup version is not supported.")
         }
     }
@@ -65,13 +68,16 @@ enum LedgerBackupCodec {
     private static func validateBundleEnvelope(_ data: Data, backup: PocketLedgerBackupBundle) throws {
         let attachmentIDs = backup.attachments.map { $0.id.uuidString }
         let referencedAttachmentIDs = backup.data.attachments.map { $0.id.uuidString }
-        guard LedgerShared.LedgerBackupCodec.shared.validateBundleEnvelope(
-            format: backup.format,
-            version: Int32(backup.version),
-            payloadJson: String(decoding: data, as: UTF8.self),
-            attachmentIds: attachmentIDs,
-            referencedAttachmentIds: referencedAttachmentIDs
-        ) else {
+        let isValid = autoreleasepool {
+            LedgerShared.LedgerBackupCodec.shared.validateBundleEnvelope(
+                format: backup.format,
+                version: Int32(backup.version),
+                payloadJson: String(decoding: data, as: UTF8.self),
+                attachmentIds: attachmentIDs,
+                referencedAttachmentIds: referencedAttachmentIDs
+            )
+        }
+        guard isValid else {
             throw BackupError(message: "This backup contains unsupported or unrecognized receipt files.")
         }
     }

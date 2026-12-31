@@ -374,11 +374,13 @@ enum FinanceDataValidationError: LocalizedError, Equatable {
 
 enum FinanceDataValidator {
     static func validate(_ data: FinanceData, allowArchivedReferences: Bool = true) -> FinanceDataValidationError? {
-        guard let issue = LedgerValidation.shared.validateLedger(
-            snapshot: validationSnapshot(data),
-            allowArchivedReferences: allowArchivedReferences
-        ) else { return nil }
-        return financeLedgerError(issue)
+        autoreleasepool {
+            guard let issue = LedgerValidation.shared.validateLedger(
+                snapshot: validationSnapshot(data),
+                allowArchivedReferences: allowArchivedReferences
+            ) else { return nil }
+            return financeLedgerError(issue)
+        }
     }
 
     struct InvalidTransactionIssue: Identifiable, Equatable {
@@ -393,15 +395,21 @@ enum FinanceDataValidator {
         in data: FinanceData,
         allowArchivedReferences: Bool = true
     ) -> [InvalidTransactionIssue] {
-        data.transactions.enumerated().compactMap { index, transaction in
-            guard let error = FinanceTransactionValidator.validate(
-                transaction,
-                in: data,
+        autoreleasepool {
+            let snapshot = validationSnapshot(data)
+            let issues = LedgerValidation.shared.invalidTransactions(
+                snapshot: snapshot,
                 allowArchivedReferences: allowArchivedReferences
-            ) else {
-                return nil
+            )
+            return issues.compactMap { issue in
+                let idx = Int(issue.index)
+                guard data.transactions.indices.contains(idx) else { return nil }
+                return InvalidTransactionIssue(
+                    index: idx,
+                    transaction: data.transactions[idx],
+                    error: financeTransactionError(issue.transactionError ?? .invalidLoanActivity)
+                )
             }
-            return InvalidTransactionIssue(index: index, transaction: transaction, error: error)
         }
     }
 

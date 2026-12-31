@@ -101,8 +101,11 @@ private class JsonObjectScanner(private val input: String) {
             skipWhitespace()
 
             val valueStart = pos
+            val startsArray = pos < input.length && input[pos] == '['
             if (!skipValue(depth = 1)) return null
-            fields[key] = input.substring(valueStart, pos).trim()
+            // Avoid copying megabytes of Base64 attachments or large section arrays; only scalar
+            // headers and the wrapped "data" object need their full text.
+            fields[key] = if (startsArray) "[" else input.substring(valueStart, pos).trim()
 
             skipWhitespace()
             if (pos >= input.length) return null

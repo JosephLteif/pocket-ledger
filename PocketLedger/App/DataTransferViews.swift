@@ -601,6 +601,15 @@ private struct BackupImportCandidate: Identifiable {
     let attachmentFiles: [UUID: Data]
 }
 
+private struct BackupValidationInput: @unchecked Sendable {
+    let data: FinanceData
+}
+
+private struct BackupValidationOutput: @unchecked Sendable {
+    let invalidTransactions: [FinanceDataValidator.InvalidTransactionIssue]
+    let validationError: FinanceDataValidationError?
+}
+
 @MainActor
 private struct BackupRestoreView: View {
     @ObservedObject var store: LedgerStore
@@ -608,6 +617,9 @@ private struct BackupRestoreView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var workingData: FinanceData
+    @State private var invalidTransactions: [FinanceDataValidator.InvalidTransactionIssue] = []
+    @State private var validationError: FinanceDataValidationError?
+    @State private var isValidating = true
     @State private var isShowingReplaceConfirmation = false
     @State private var errorMessage: String?
     @State private var inspectingIssue: FinanceDataValidator.InvalidTransactionIssue?
@@ -616,14 +628,6 @@ private struct BackupRestoreView: View {
         self.store = store
         self.candidate = candidate
         _workingData = State(initialValue: candidate.backup.data)
-    }
-
-    private var invalidTransactions: [FinanceDataValidator.InvalidTransactionIssue] {
-        FinanceDataValidator.invalidTransactions(in: workingData)
-    }
-
-    private var validationError: FinanceDataValidationError? {
-        FinanceDataValidator.validate(workingData)
     }
 
     var body: some View {
@@ -650,7 +654,16 @@ private struct BackupRestoreView: View {
                     }
                 }
 
-                if !invalidTransactions.isEmpty {
+                if isValidating {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Checking backup…")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } else if !invalidTransactions.isEmpty {
                     Section {
                         ForEach(invalidTransactions) { issue in
                             invalidTransactionRow(issue)
@@ -670,10 +683,12 @@ private struct BackupRestoreView: View {
 
                 Section {
                     Button("Merge into current ledger", action: merge)
+                        .disabled(isValidating)
 
                     Button("Replace current ledger", role: .destructive) {
                         isShowingReplaceConfirmation = true
                     }
+                    .disabled(isValidating)
                 } footer: {
                     Text("Merge keeps existing records and adds records with new IDs, including purchases and sales within existing asset accounts. Replace removes the current ledger and restores this backup exactly.")
                 }
@@ -714,6 +729,20 @@ private struct BackupRestoreView: View {
                 Button("OK") { errorMessage = nil }
             } message: {
                 Text(errorMessage ?? "")
+            }
+            .task(id: workingData) {
+                isValidating = true
+                let input = BackupValidationInput(data: workingData)
+                let output = await Task.detached(priority: .userInitiated) {
+                    BackupValidationOutput(
+                        invalidTransactions: FinanceDataValidator.invalidTransactions(in: input.data),
+                        validationError: FinanceDataValidator.validate(input.data)
+                    )
+                }.value
+                guard !Task.isCancelled else { return }
+                invalidTransactions = output.invalidTransactions
+                validationError = output.validationError
+                isValidating = false
             }
         }
     }

@@ -22,6 +22,17 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
+    }
+
     // Keep connected tests isolated from any installed personal ledger.
     if (providers.gradleProperty("ledgerDeviceTests").isPresent) {
         buildTypes.getByName("debug").applicationIdSuffix = ".integration"

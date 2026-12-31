@@ -127,22 +127,22 @@ private fun SetupWelcomeStep(
 ) {
     val colors = LocalLedgerColors.current
     LedgerCard {
-        Text("Get started", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+        Text("Get started", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 20.sp)
         Spacer(Modifier.height(6.dp))
         Text(
-            "Track accounts, budgets, loans, and receipts completely offline.",
+            "Track accounts, budgets, loans, physical assets, investments, and receipts completely offline.",
             color = colors.textSecondary,
-            fontSize = 13.sp,
+            fontSize = 14.sp,
         )
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
         Button(onClick = onStartFresh, modifier = Modifier.fillMaxWidth()) {
-            Text("Create my first account")
+            Text("Create my first account", fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.height(8.dp))
-        OutlinedButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) {
+        androidx.compose.material3.FilledTonalButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) {
             Text("Import existing history")
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(6.dp))
         Text(
             "You can review imported entries before adding them.",
             color = colors.textSecondary,

@@ -1921,13 +1921,20 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveSavingsGoal(existingId: String?, name: String, currency: String, targetMinor: Long, targetDate: Long?) {
+    fun saveSavingsGoal(
+        existingId: String?,
+        name: String,
+        currency: String,
+        targetMinor: Long,
+        targetDate: Long?,
+        initialSavedMinor: Long = 0L,
+    ) {
         val current = snapshot ?: return
         if (busy) return
         val existing = existingId?.let { id -> current.savingsGoals.firstOrNull { it.id == id } }
         val normalizedName = LedgerStoreReducers.normalizeSavingsGoalName(name)
         val targetCurrency = existing?.currency ?: currency
-        val savedMinor = existing?.savedMinor ?: 0L
+        val savedMinor = existing?.savedMinor ?: initialSavedMinor.coerceAtLeast(0L)
         if (!LedgerStoreReducers.validateSavingsGoalInput(
                 normalizedName,
                 targetMinor,
@@ -2343,7 +2350,13 @@ class MainActivity : FragmentActivity() {
                             appLockEnabled = model.appLockEnabled,
                             enabledHomeWidgets = model.enabledHomeWidgets,
                             deletedForUndo = model.deletedForUndo,
-                            onTogglePrivacy = model::toggleBalancesHidden,
+                            onTogglePrivacy = {
+                                if (model.balancesHidden) {
+                                    requestRevealAuthentication(this@MainActivity, model::toggleBalancesHidden)
+                                } else {
+                                    model.toggleBalancesHidden()
+                                }
+                            },
                             onSetAppearance = model::setAppearance,
                             onSetAppLockPin = model::updateAppLockPin,
                             onVerifyCurrentPin = model::verifyPin,
@@ -2462,7 +2475,9 @@ class MainActivity : FragmentActivity() {
                                         exchangeRates = ledger.exchangeRates,
                                         loanPeople = buildLoanPeople(ledger.loanContacts, ledger.loans),
                                         balancesHidden = model.balancesHidden,
-                                        onRevealBalances = model::toggleBalancesHidden,
+                                        onRevealBalances = {
+                                            requestRevealAuthentication(this@MainActivity, model::toggleBalancesHidden)
+                                        },
                                         onSwitchEditorMode = { nextMode -> model.show(Editor(nextMode, form.account)) },
                                         busy = model.busy,
                                         error = model.error,

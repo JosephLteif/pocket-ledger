@@ -61,9 +61,15 @@ This document tracks visual, functional, and UX parity between the iOS SwiftUI a
 
 ---
 
-## Remaining / Optional (Not Yet Visually Reviewed via Screenshots)
+## Completed Production & Polish Pass
 
-- [ ] **Import & Backup** & **Statement Import Wizard** (`LedgerBackupScreens.kt`, `LedgerStatementImportSheet.kt`)
-- [ ] **Setup Wizard / Onboarding** (`LedgerSetupWizard.kt`)
-- [ ] **App Lock PIN / Biometric Screen** (`LedgerLock.kt`)
-- [ ] **Physical Asset Sub-Sheets** (Add metal purchase, Metal pricing, Record sale in `LedgerAssetScreens.kt`)
+- [x] **System Bars & Light/Dark Edge-to-Edge Contrast** (`LedgerTheme.kt`, `values/themes.xml`, `values-night/themes.xml`)
+- [x] **Biometric / Device-Credential Reveal Gate** (`LedgerLock.kt`, `MainActivity.kt`)
+- [x] **Android Swipe-to-Go-Back (`BackHandler`)** (`LedgerScreen.kt`, `LedgerLoanScreens.kt`, `LedgerCategoriesScreen.kt`, `MainActivity.kt`)
+- [x] **Full-Height Sheets with Deliberate Drag-Down Threshold (`180.dp`)** (`LedgerUiComponents.kt`)
+- [x] **Initial "Saved so far" on New Savings Goal** (`LedgerMoreFeatureScreens.kt`, `MainActivity.kt`)
+- [x] **Recent Templates in `+` Menu** (`LedgerScreen.kt`)
+- [x] **Cross-Currency Implied Exchange Rate Subtext on Account Activity** (`LedgerDetailScreens.kt`)
+- [x] **Attach PDF Option in Bill Scanner** (`LedgerBillScannerSheet.kt`)
+- [x] **Import & Backup + Setup Wizard Material 3 Polish** (`LedgerBackupScreens.kt`, `LedgerSetupWizard.kt`)
+- [x] **Clay Adaptive Launcher Icon & R8 ProGuard Rules** (`res/mipmap-anydpi-v26/`, `proguard-rules.pro`, `build.gradle.kts`)

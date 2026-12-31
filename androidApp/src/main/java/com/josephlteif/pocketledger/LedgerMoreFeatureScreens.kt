@@ -101,7 +101,7 @@ fun SavingsGoalsScreen(
     items: List<SavingsGoalUiItem>,
     snapshot: LedgerSnapshot,
     balancesHidden: Boolean,
-    onSave: (existingId: String?, name: String, currency: String, targetMinor: Long, targetDate: Long?) -> Unit,
+    onSave: (existingId: String?, name: String, currency: String, targetMinor: Long, targetDate: Long?, initialSavedMinor: Long) -> Unit,
     onContribute: (SavingsGoalUiItem, Long, String?) -> Unit,
     onDelete: (SavingsGoalUiItem) -> Unit,
 ) {
@@ -162,8 +162,8 @@ fun SavingsGoalsScreen(
         AddSavingsGoalDialog(
             existing = editingGoal,
             onDismiss = { showAddDialog = false; editingGoal = null },
-            onConfirm = { name, currency, targetMinor, targetDate ->
-                onSave(editingGoal?.id, name, currency, targetMinor, targetDate)
+            onConfirm = { name, currency, targetMinor, targetDate, initialSavedMinor ->
+                onSave(editingGoal?.id, name, currency, targetMinor, targetDate, initialSavedMinor)
                 showAddDialog = false
                 editingGoal = null
             },
@@ -278,7 +278,7 @@ private fun SavingsGoalCard(
 private fun AddSavingsGoalDialog(
     existing: SavingsGoalUiItem? = null,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, currency: String, targetMinor: Long, targetDate: Long?) -> Unit,
+    onConfirm: (name: String, currency: String, targetMinor: Long, targetDate: Long?, initialSavedMinor: Long) -> Unit,
 ) {
     val colors = LocalLedgerColors.current
     var name by rememberSaveable(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
@@ -286,13 +286,19 @@ private fun AddSavingsGoalDialog(
     var targetText by rememberSaveable(existing?.id) {
         mutableStateOf(existing?.let { formatAmount(it.targetMinor, it.currency) }.orEmpty())
     }
+    var savedText by rememberSaveable(existing?.id) {
+        mutableStateOf(existing?.let { formatAmount(it.savedMinor, it.currency) }.orEmpty())
+    }
     var hasTargetDate by rememberSaveable(existing?.id) { mutableStateOf(existing?.targetDate != null) }
     var targetDate by remember(existing?.id) {
         mutableStateOf(existing?.targetDate?.let { epochMillisToLocalDate(it) } ?: LocalDate.now().plusMonths(6))
     }
     val trimmedName = name.trim()
     val targetMinor = remember(targetText, currency) { parseLocalizedMinor(targetText, currency) }
-    val canSave = trimmedName.isNotEmpty() && targetMinor != null && targetMinor > 0L
+    val savedMinor = remember(savedText, currency) {
+        if (savedText.isBlank()) 0L else parseLocalizedMinor(savedText, currency)
+    }
+    val canSave = trimmedName.isNotEmpty() && targetMinor != null && targetMinor > 0L && savedMinor != null && savedMinor >= 0L
 
     androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -318,8 +324,14 @@ private fun AddSavingsGoalDialog(
                 )
                 Button(
                     onClick = {
-                        targetMinor?.let {
-                            onConfirm(trimmedName, currency, it, if (hasTargetDate) localDateToEpochMillis(targetDate) else null)
+                        targetMinor?.let { target ->
+                            onConfirm(
+                                trimmedName,
+                                currency,
+                                target,
+                                if (hasTargetDate) localDateToEpochMillis(targetDate) else null,
+                                savedMinor ?: 0L,
+                            )
                         }
                     },
                     enabled = canSave,
@@ -337,7 +349,7 @@ private fun AddSavingsGoalDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (existing == null) {
-                        MoreCurrencyChipRow(selected = currency, onSelect = { currency = it; targetText = "" })
+                        MoreCurrencyChipRow(selected = currency, onSelect = { currency = it; targetText = ""; savedText = "" })
                     }
                     OutlinedTextField(
                         value = targetText,
@@ -347,6 +359,16 @@ private fun AddSavingsGoalDialog(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (existing == null) {
+                        OutlinedTextField(
+                            value = savedText,
+                            onValueChange = { savedText = it },
+                            label = { Text("Saved so far ($currency, optional)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Set a target date", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                         Switch(checked = hasTargetDate, onCheckedChange = { hasTargetDate = it })
@@ -357,7 +379,7 @@ private fun AddSavingsGoalDialog(
                 }
             }
             Text(
-                "Progress is tracked manually and does not change account balances.",
+                "Changing currency clears both amounts. Progress is tracked manually and does not change account balances.",
                 color = colors.textSecondary,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 4.dp),

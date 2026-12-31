@@ -239,27 +239,33 @@ fun ImportBackupScreen(
             }
         }
     }
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp)) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)) {
+        LedgerSectionHeader("Backup")
         LedgerCard {
-            Text("Pocket Ledger backup", color = colors.textPrimary, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            Text("Pocket Ledger backup", color = colors.textPrimary, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
             androidx.compose.foundation.layout.Spacer(Modifier.height(4.dp))
             Text(
                 "Exports a full iOS-compatible backup bundle including accounts, transactions, budgets, loans, schedules, templates, and receipt files. The file is unencrypted — store it in a private location.",
                 color = colors.textSecondary,
                 fontSize = 13.sp,
             )
-            androidx.compose.foundation.layout.Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { save.launch("PocketLedger.pocketledger") }, enabled = !busy) {
-                    Text("Save full backup")
+            androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = { save.launch("PocketLedger.pocketledger") }, enabled = !busy, modifier = Modifier.weight(1f)) {
+                    Text("Save backup")
                 }
-                OutlinedButton(onClick = { saveCsv.launch("PocketLedger-Transactions.csv") }, enabled = !busy && snapshot.entries.isNotEmpty()) {
+                androidx.compose.material3.FilledTonalButton(
+                    onClick = { saveCsv.launch("PocketLedger-Transactions.csv") },
+                    enabled = !busy && snapshot.entries.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                ) {
                     Text("Export CSV")
                 }
             }
         }
+        LedgerSectionHeader("Restore")
         LedgerCard {
-            Text("Restore from backup", color = colors.textPrimary, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            Text("Restore from backup", color = colors.textPrimary, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
             androidx.compose.foundation.layout.Spacer(Modifier.height(4.dp))
             Text(
                 if (snapshot.isEmptyForImport()) {
@@ -270,61 +276,77 @@ fun ImportBackupScreen(
                 color = colors.textSecondary,
                 fontSize = 13.sp,
             )
-            androidx.compose.foundation.layout.Spacer(Modifier.height(10.dp))
-            OutlinedButton(
+            androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp))
+            androidx.compose.material3.FilledTonalButton(
                 onClick = {
                     restoreAsMerge = !snapshot.isEmptyForImport()
                     restore.launch(arrayOf("*/*"))
                 },
                 enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(if (snapshot.isEmptyForImport()) "Choose backup file" else "Merge backup file")
             }
             if (!snapshot.isEmptyForImport()) {
-                OutlinedButton(onClick = {
-                    restoreAsMerge = false
-                    restore.launch(arrayOf("*/*"))
-                }, enabled = !busy) {
+                androidx.compose.foundation.layout.Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = {
+                        restoreAsMerge = false
+                        restore.launch(arrayOf("*/*"))
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Text("Replace from backup", color = colors.expense)
                 }
             }
         }
         if (hasRecovery) {
             LedgerCard {
-                Text("Local recovery copy", color = colors.textPrimary, fontSize = 16.sp)
-                Text("Contains the ledger and receipts from before your last erase or replacement.", color = colors.textSecondary)
-                OutlinedButton(onClick = { recoveryAction = BackupAction.Recover }, enabled = !busy) {
-                    Text("Restore recovery copy")
-                }
-                OutlinedButton(onClick = { recoveryAction = BackupAction.DeleteRecovery }, enabled = !busy) {
-                    Text("Delete recovery copy", color = colors.expense)
+                Text("Local recovery copy", color = colors.textPrimary, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                androidx.compose.foundation.layout.Spacer(Modifier.height(4.dp))
+                Text("Contains the ledger and receipts from before your last erase or replacement.", color = colors.textSecondary, fontSize = 13.sp)
+                androidx.compose.foundation.layout.Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    androidx.compose.material3.FilledTonalButton(onClick = { recoveryAction = BackupAction.Recover }, enabled = !busy, modifier = Modifier.weight(1f)) {
+                        Text("Restore")
+                    }
+                    OutlinedButton(onClick = { recoveryAction = BackupAction.DeleteRecovery }, enabled = !busy, modifier = Modifier.weight(1f)) {
+                        Text("Delete", color = colors.expense)
+                    }
                 }
             }
         }
+        LedgerSectionHeader("Statement import")
         LedgerCard {
-            Text("Import CSV / XLSX statement", color = colors.textPrimary, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            Text("Import CSV / XLSX statement", color = colors.textPrimary, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
             androidx.compose.foundation.layout.Spacer(Modifier.height(4.dp))
             Text(
                 "Map columns from a CSV or Excel (.xlsx) statement, detect duplicates, and review rows before importing.",
                 color = colors.textSecondary,
                 fontSize = 13.sp,
             )
-            androidx.compose.foundation.layout.Spacer(Modifier.height(10.dp))
-            OutlinedButton(onClick = { showStatementImport = true }, enabled = !busy) {
+            androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp))
+            androidx.compose.material3.FilledTonalButton(
+                onClick = { showStatementImport = true },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Text("Open statement import wizard")
             }
         }
         if (!snapshot.isEmptyForImport()) {
+            LedgerSectionHeader("Danger zone")
             LedgerCard {
-                Text("Erase ledger data", color = colors.expense, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                Text("Erase ledger data", color = colors.expense, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                 androidx.compose.foundation.layout.Spacer(Modifier.height(4.dp))
                 Text(
                     "Clears this ledger after saving a local recovery copy, replacing any older copy. Export a backup first.",
                     color = colors.textSecondary,
                     fontSize = 13.sp,
                 )
-                androidx.compose.foundation.layout.Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = { confirmEraseStep = 1 }, enabled = !busy) {
+                androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp))
+                OutlinedButton(onClick = { confirmEraseStep = 1 }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                     Text("Erase ledger data", color = colors.expense)
                 }
             }

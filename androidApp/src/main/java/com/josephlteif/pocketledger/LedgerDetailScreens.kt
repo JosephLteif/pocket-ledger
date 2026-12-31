@@ -394,6 +394,8 @@ fun AccountDetailContent(
         }
     }
 
+    val accountsById = remember(snapshot.accounts) { snapshot.accounts.associateBy { it.id } }
+    val entriesByTxId = remember(entries) { entries.filter { it.transactionId != null }.groupBy { it.transactionId!! } }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         LedgerSectionHeader("Account activity", "All time")
         LedgerCard {
@@ -402,10 +404,23 @@ fun AccountDetailContent(
             } else {
                 accountEntries.forEachIndexed { index, entry ->
                     if (index > 0) HorizontalDivider(color = colors.divider)
+                    val fxNote = remember(entry.id, entriesByTxId, accountsById) {
+                        val siblings = entry.transactionId?.let { entriesByTxId[it] }.orEmpty()
+                        val other = siblings.firstOrNull { sib ->
+                            val otherCur = accountsById[sib.accountId]?.currency
+                            otherCur != null && otherCur != account.currency && sib.amountMinor > 0L
+                        }
+                        if (other != null && entry.amountMinor > 0L) {
+                            val otherCur = accountsById[other.accountId]!!.currency
+                            val rate = impliedTransferRateText(entry.amountMinor, account.currency, other.amountMinor, otherCur)
+                            if (rate.isNotEmpty()) "1 ${account.currency} = $rate $otherCur" else null
+                        } else null
+                    }
                     EntryRow(
                         entry = entry,
                         account = account,
                         balancesHidden = balancesHidden,
+                        exchangeRateNote = fxNote,
                         onClick = { onOpenEditor(Editor(EditorMode.EDIT_ENTRY, account, entry)) },
                     )
                 }
@@ -555,6 +570,7 @@ fun EntryRow(
     balancesHidden: Boolean,
     categoryPath: String? = null,
     showTimeOnly: Boolean = false,
+    exchangeRateNote: String? = null,
     onClick: () -> Unit,
 ) {
     val colors = LocalLedgerColors.current
@@ -608,6 +624,9 @@ fun EntryRow(
             }
             val subtitle = listOfNotNull(badge, timestamp).joinToString(" · ")
             Text(subtitle, color = colors.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!exchangeRateNote.isNullOrBlank()) {
+                Text(exchangeRateNote, color = colors.textTertiary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         TabularAmountText(signedAmount, tint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }

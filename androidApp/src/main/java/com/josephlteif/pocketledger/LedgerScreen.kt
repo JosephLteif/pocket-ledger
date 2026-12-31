@@ -166,7 +166,7 @@ fun LedgerScreen(
     onDeleteBudget: (BudgetUiItem) -> Unit,
     onSaveExchangeRate: (String, String, String) -> Unit,
     onDeleteExchangeRate: (ExchangeRateUiItem) -> Unit,
-    onAddSavingsGoal: (String?, String, String, Long, Long?) -> Unit,
+    onAddSavingsGoal: (String?, String, String, Long, Long?, Long) -> Unit,
     onContributeSavingsGoal: (SavingsGoalUiItem, Long, String?) -> Unit,
     onDeleteSavingsGoal: (SavingsGoalUiItem) -> Unit,
     onAddSchedule: (LedgerScheduleEntity) -> Unit,
@@ -355,6 +355,25 @@ fun LedgerScreen(
                                 onOpenTemplates = {
                                     showAddMenu = false
                                     moreDestination = MoreDestination.TEMPLATES
+                                },
+                                recentTemplates = snapshot.templates.take(3),
+                                onUseRecentTemplate = { template ->
+                                    showAddMenu = false
+                                    val acc = accountsById[template.accountId]
+                                    onUseTemplate(
+                                        TemplateUiItem(
+                                            id = template.id,
+                                            name = template.name,
+                                            movementsJson = template.movementsJson,
+                                            accountId = template.accountId,
+                                            accountName = acc?.name ?: "Account",
+                                            currency = acc?.currency ?: "USD",
+                                            amountMinor = template.amountMinor,
+                                            isExpense = template.isExpense,
+                                            note = template.note,
+                                            categoryId = template.categoryId,
+                                        ),
+                                    )
                                 },
                                 onVoice = {
                                     showAddMenu = false
@@ -576,6 +595,8 @@ private fun AddActionMenu(
     onScanBill: () -> Unit = {},
     onOpenScheduled: () -> Unit = {},
     onOpenTemplates: () -> Unit = {},
+    recentTemplates: List<LedgerTemplateEntity> = emptyList(),
+    onUseRecentTemplate: (LedgerTemplateEntity) -> Unit = {},
     onVoice: () -> Unit = {},
 ) {
     val colors = LocalLedgerColors.current
@@ -644,6 +665,23 @@ private fun AddActionMenu(
             text = { Text("Templates") },
             onClick = onOpenTemplates,
         )
+        if (recentTemplates.isNotEmpty()) {
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(vertical = 4.dp))
+            Text(
+                "Recent templates",
+                color = colors.textSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+            recentTemplates.forEach { template ->
+                DropdownMenuItem(
+                    leadingIcon = { Icon(LedgerIcons.Tag, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(16.dp)) },
+                    text = { Text(template.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    onClick = { onUseRecentTemplate(template) },
+                )
+            }
+        }
         HorizontalDivider(color = colors.divider, modifier = Modifier.padding(vertical = 4.dp))
         DropdownMenuItem(
             leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp)) },
@@ -2362,7 +2400,7 @@ private fun MoreSubscreen(
     loanActions: LoanActions,
     onSaveExchangeRate: (String, String, String) -> Unit,
     onDeleteExchangeRate: (ExchangeRateUiItem) -> Unit,
-    onAddSavingsGoal: (String?, String, String, Long, Long?) -> Unit,
+    onAddSavingsGoal: (String?, String, String, Long, Long?, Long) -> Unit,
     onContributeSavingsGoal: (SavingsGoalUiItem, Long, String?) -> Unit,
     onDeleteSavingsGoal: (SavingsGoalUiItem) -> Unit,
     onAddSchedule: (LedgerScheduleEntity) -> Unit,

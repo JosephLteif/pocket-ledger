@@ -122,18 +122,35 @@ fun BillScannerSheet(
                 color = colors.textSecondary,
                 fontSize = 13.sp,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            var attachedPdfName by remember { mutableStateOf<String?>(null) }
+            val pdfPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                if (uri != null) {
+                    val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    } ?: "receipt.pdf"
+                    attachedPdfName = name
+                    status = "Attached $name — enter the total below to save."
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 androidx.compose.material3.FilledTonalButton(
                     enabled = !loading,
                     onClick = input.takePhoto,
                     modifier = Modifier.weight(1f),
-                ) { Text("Take photo") }
+                ) { Text("Take photo", maxLines = 1) }
                 androidx.compose.material3.FilledTonalButton(
                     enabled = !loading,
                     onClick = input.pickPhoto,
                     modifier = Modifier.weight(1f),
-                ) { Text("Choose photo") }
+                ) { Text("Choose photo", maxLines = 1) }
             }
+            androidx.compose.material3.OutlinedButton(
+                enabled = !loading,
+                onClick = { pdfPicker.launch(arrayOf("application/pdf")) },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(attachedPdfName?.let { "PDF attached: $it" } ?: "Attach PDF and enter total manually") }
             if (loading) Text("Reading receipt on device…", color = colors.textSecondary)
             if (input.error != null || status.isNotEmpty()) Text(input.error ?: status, color = colors.textSecondary, fontSize = 13.sp)
             photo?.let { receipt ->

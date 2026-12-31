@@ -125,6 +125,34 @@ private fun Context.supportsBiometrics() =
     BiometricManager.from(this).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
         BiometricManager.BIOMETRIC_SUCCESS
 
+fun requestRevealAuthentication(
+    activity: FragmentActivity,
+    onAuthenticated: () -> Unit,
+) {
+    val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+        BiometricManager.Authenticators.DEVICE_CREDENTIAL
+    val canAuth = BiometricManager.from(activity).canAuthenticate(authenticators) ==
+        BiometricManager.BIOMETRIC_SUCCESS
+    if (!canAuth) {
+        onAuthenticated()
+        return
+    }
+    val prompt = BiometricPrompt(activity, object : BiometricPrompt.AuthenticationCallback() {
+        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+            if (activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                onAuthenticated()
+            }
+        }
+    })
+    prompt.authenticate(
+        BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Reveal financial amounts")
+            .setSubtitle("Confirm your identity to show balances")
+            .setAllowedAuthenticators(authenticators)
+            .build(),
+    )
+}
+
 private const val MIN_PIN_LENGTH: Int = 4
 private const val MAX_PIN_LENGTH: Int = 6
 

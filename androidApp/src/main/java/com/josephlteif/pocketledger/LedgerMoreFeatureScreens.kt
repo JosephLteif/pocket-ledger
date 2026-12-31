@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,7 +54,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.josephlteif.pocketledger.shared.LedgerMoney
 import com.josephlteif.pocketledger.shared.RecurrenceFrequency
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -93,6 +93,7 @@ data class TemplateUiItem(
     val note: String,
     val categoryId: String? = null,
     val categoryPath: String? = null,
+    val movementsJson: String? = null,
 )
 
 @Composable
@@ -112,15 +113,37 @@ fun SavingsGoalsScreen(
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         MoreFeatureHeaderRow(
             title = "Savings goals",
-            subtitle = "Track progress toward savings targets",
+            subtitle = "Track savings targets without changing account balances.",
             actionLabel = "Add",
             onAction = { editingGoal = null; showAddDialog = true },
         )
         if (items.isEmpty()) {
-            MoreFeatureEmptyCard(
-                title = "No savings goals yet",
-                body = "Create a savings goal and add contributions as you set money aside.",
-            )
+            val colors = LocalLedgerColors.current
+            LedgerCard {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 24.dp, horizontal = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(LedgerIcons.Tag, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(30.dp))
+                    Text("No savings goals yet", color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Choose a target and update your progress as you save.",
+                        color = colors.textSecondary,
+                        fontSize = 14.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Button(
+                        onClick = { editingGoal = null; showAddDialog = true },
+                        shape = androidx.compose.foundation.shape.CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                    ) {
+                        Text("Create a goal", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
         } else {
             for (goal in items) {
                 SavingsGoalCard(
@@ -195,128 +218,152 @@ private fun SavingsGoalCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    item.name,
-                    color = colors.textPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (reached) {
-                        Icon(Icons.Filled.Check, contentDescription = null, tint = barColor, modifier = Modifier.size(14.dp))
-                    }
-                    Text("${item.currency} · $percentLabel", color = barColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                }
-                if (item.targetDate != null) {
-                    Text("Target ${formatEpochDate(item.targetDate)}", color = colors.textSecondary, fontSize = 11.sp)
-                }
-            }
-            TextButton(onClick = onEdit) { Text("Edit", color = colors.accent, fontSize = 12.sp) }
-            if (payments.isEmpty()) IconButton(onClick = onDelete) {
-                Icon(Icons.Filled.Delete, contentDescription = "Delete savings goal", tint = colors.textSecondary)
-            }
+            Text(
+                item.name,
+                color = colors.textPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "${(progress * 100f).roundToInt()}%",
+                color = barColor,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         LinearProgressIndicator(
             progress = { progress },
-            modifier = Modifier.fillMaxWidth().height(8.dp),
+            modifier = Modifier.fillMaxWidth().height(5.dp),
             color = barColor,
             trackColor = colors.surfaceElevated,
         )
         Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            MoreMetricColumn("Saved", formatCurrencyAmount(item.savedMinor, item.currency, balancesHidden), barColor)
-            MoreMetricColumn(
-                "Target",
-                formatCurrencyAmount(item.targetMinor, item.currency, balancesHidden),
-                colors.textPrimary,
-                Alignment.CenterHorizontally,
-            )
-            MoreMetricColumn(
-                "Remaining",
-                formatCurrencyAmount(remaining, item.currency, balancesHidden),
-                colors.textSecondary,
-                Alignment.End,
-            )
-        }
-        Spacer(Modifier.height(10.dp))
+        Text(
+            "${formatCurrencyAmount(item.savedMinor, item.currency, balancesHidden)} saved of ${formatCurrencyAmount(item.targetMinor, item.currency, balancesHidden)}",
+            color = colors.textSecondary,
+            fontSize = 14.sp,
+        )
         PaymentHistory(payments, item.currency, balancesHidden)
-        OutlinedButton(
-            onClick = onContribute,
-            border = BorderStroke(1.dp, colors.divider),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Contribute", color = colors.accent, fontSize = 13.sp)
+            Text(
+                item.targetDate?.let { "Target ${formatEpochDate(it)}" } ?: if (reached) "Goal reached" else "No target date",
+                color = colors.textSecondary,
+                fontSize = 12.sp,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onContribute, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Text("Update", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+                if (payments.isEmpty()) {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Filled.Delete, contentDescription = "Delete savings goal", tint = colors.textSecondary, modifier = Modifier.size(19.dp))
+                    }
+                }
+            }
         }
     }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun AddSavingsGoalDialog(
     existing: SavingsGoalUiItem? = null,
     onDismiss: () -> Unit,
     onConfirm: (name: String, currency: String, targetMinor: Long, targetDate: Long?) -> Unit,
 ) {
+    val colors = LocalLedgerColors.current
     var name by rememberSaveable(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
     var currency by rememberSaveable(existing?.id) { mutableStateOf(existing?.currency ?: MoreSupportedCurrencies.first()) }
     var targetText by rememberSaveable(existing?.id) {
-        mutableStateOf(existing?.let { formatAmount(it.targetMinor, it.currency).replace(",", "") }.orEmpty())
+        mutableStateOf(existing?.let { formatAmount(it.targetMinor, it.currency) }.orEmpty())
     }
     var hasTargetDate by rememberSaveable(existing?.id) { mutableStateOf(existing?.targetDate != null) }
     var targetDate by remember(existing?.id) {
         mutableStateOf(existing?.targetDate?.let { epochMillisToLocalDate(it) } ?: LocalDate.now().plusMonths(6))
     }
     val trimmedName = name.trim()
-    val targetMinor = remember(targetText, currency) { LedgerMoney.parseMinorUnits(targetText, currency) }
+    val targetMinor = remember(targetText, currency) { parseLocalizedMinor(targetText, currency) }
     val canSave = trimmedName.isNotEmpty() && targetMinor != null && targetMinor > 0L
 
-    AlertDialog(
+    androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text(if (existing != null) "Edit savings goal" else "New savings goal") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Goal name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+        sheetState = rememberExpandedSheetState(),
+        containerColor = colors.background,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onDismiss) { Text("Cancel", color = colors.textSecondary) }
+                Text(
+                    if (existing != null) "Edit savings goal" else "New savings goal",
+                    color = colors.textPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
                 )
-                if (existing == null) {
-                    MoreCurrencyChipRow(selected = currency, onSelect = { currency = it })
-                }
-                OutlinedTextField(
-                    value = targetText,
-                    onValueChange = { targetText = it },
-                    label = { Text("Target amount ($currency)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Set a target date", fontSize = 14.sp)
-                    Switch(checked = hasTargetDate, onCheckedChange = { hasTargetDate = it })
-                }
-                if (hasTargetDate) {
-                    LedgerDatePickerRow("Target date", targetDate, { targetDate = it })
+                Button(
+                    onClick = {
+                        targetMinor?.let {
+                            onConfirm(trimmedName, currency, it, if (hasTargetDate) localDateToEpochMillis(targetDate) else null)
+                        }
+                    },
+                    enabled = canSave,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
+                ) { Text("Save", fontWeight = FontWeight.SemiBold) }
+            }
+            Text("Goal", color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 4.dp))
+            LedgerCard {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Goal name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (existing == null) {
+                        MoreCurrencyChipRow(selected = currency, onSelect = { currency = it; targetText = "" })
+                    }
+                    OutlinedTextField(
+                        value = targetText,
+                        onValueChange = { targetText = it },
+                        label = { Text("Target amount ($currency)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Set a target date", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Switch(checked = hasTargetDate, onCheckedChange = { hasTargetDate = it })
+                    }
+                    if (hasTargetDate) {
+                        LedgerDatePickerRow("Target date", targetDate, { targetDate = it })
+                    }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    targetMinor?.let {
-                        onConfirm(trimmedName, currency, it, if (hasTargetDate) localDateToEpochMillis(targetDate) else null)
-                    }
-                },
-                enabled = canSave,
-            ) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+            Text(
+                "Progress is tracked manually and does not change account balances.",
+                color = colors.textSecondary,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+    }
 }
 
 @Composable
@@ -329,7 +376,7 @@ private fun ContributeSavingsGoalDialog(
     var accountId by rememberSaveable { mutableStateOf<String?>(null) }
     var withdraw by rememberSaveable { mutableStateOf(false) }
     var amountText by rememberSaveable { mutableStateOf("") }
-    val amountMinor = remember(amountText, goal.currency) { LedgerMoney.parseMinorUnits(amountText, goal.currency) }
+    val amountMinor = remember(amountText, goal.currency) { parseLocalizedMinor(amountText, goal.currency) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -503,7 +550,7 @@ private fun AddScheduledDialog(
 
     val selectedAccount = selectableAccounts.firstOrNull { it.id == selectedAccountId }
     val currency = selectedAccount?.currency ?: MoreSupportedCurrencies.first()
-    val parsedAmount = remember(amountText, currency) { LedgerMoney.parseMinorUnits(amountText, currency) }
+    val parsedAmount = remember(amountText, currency) { parseLocalizedMinor(amountText, currency) }
     val canSave = selectedAccount != null && parsedAmount != null && parsedAmount > 0L
 
     AlertDialog(
@@ -580,11 +627,12 @@ fun TemplatesScreen(
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var editId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<TemplateUiItem?>(null) }
+    var useTarget by remember { mutableStateOf<TemplateUiItem?>(null) }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         MoreFeatureHeaderRow(
             title = "Templates",
-            subtitle = "One-tap reusable transactions",
+            subtitle = "Reuse repeat expenses, income, and transfers",
             actionLabel = "Add",
             onAction = { editId = null; showAddDialog = true },
         )
@@ -598,7 +646,7 @@ fun TemplatesScreen(
                 TemplateItemCard(
                     item = template,
                     balancesHidden = balancesHidden,
-                    onUse = { onUse(template) },
+                    onUse = { if (template.movementsJson == null) onUse(template) else useTarget = template },
                     onEdit = { editId = template.id; showAddDialog = true },
                     onDelete = { deleteTarget = template },
                 )
@@ -606,6 +654,13 @@ fun TemplatesScreen(
         }
     }
 
+    useTarget?.let { target ->
+        AddTemplateDialog(target, accounts, categories, { useTarget = null }, recording = true) { draft ->
+            onUse(target.copy(accountId = draft.accountId, isExpense = draft.isExpense, amountMinor = draft.amountMinor,
+                categoryId = draft.categoryId, note = draft.note, movementsJson = draft.movementsJson))
+            useTarget = null
+        }
+    }
     if (showAddDialog) {
         AddTemplateDialog(
             item = items.firstOrNull { it.id == editId },
@@ -639,51 +694,68 @@ private fun TemplateItemCard(
     onDelete: () -> Unit,
 ) {
     val colors = LocalLedgerColors.current
-    val tint = if (item.isExpense) colors.expense else colors.income
     val amountText = formatSignedAmount(item.amountMinor, item.currency, item.isExpense, balancesHidden)
     val meta = buildList {
-        add(item.accountName)
-        add(if (item.isExpense) "Expense" else "Income")
+        add(item.movementsJson.draftLabel(item.isExpense))
         if (!item.categoryPath.isNullOrBlank()) add(item.categoryPath)
-        if (item.note.isNotBlank() && item.note.trim() != item.name.trim()) add(item.note.trim())
+        else add(item.accountName)
     }.joinToString(" · ")
 
     LedgerCard {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     item.name,
                     color = colors.textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                TabularAmountText(amountText, colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 Text(meta, color = colors.textSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            Spacer(Modifier.size(8.dp))
-            Text(amountText, color = tint, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Icon(
+                LedgerIcons.Tag,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.padding(top = 4.dp).size(18.dp),
+            )
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(14.dp))
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedButton(
-                onClick = onUse,
-                border = BorderStroke(1.dp, colors.divider),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            Button(
+                onClick = onEdit,
+                shape = androidx.compose.foundation.shape.CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.surfaceElevated,
+                    contentColor = colors.textPrimary,
+                ),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
             ) {
-                Text("Use template", color = colors.accent, fontSize = 13.sp)
+                Text("Edit", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
-            TextButton(onClick = onEdit) { Text("Edit") }
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Filled.Delete, contentDescription = "Delete template", tint = colors.textSecondary)
+            Button(
+                onClick = onUse,
+                shape = androidx.compose.foundation.shape.CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.accent,
+                    contentColor = Color.White,
+                ),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+            ) {
+                Text("Use", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.Delete, contentDescription = "Delete template", tint = colors.textSecondary, modifier = Modifier.size(20.dp))
             }
         }
     }
@@ -695,6 +767,7 @@ private fun AddTemplateDialog(
     accounts: List<LedgerAccount>,
     categories: List<LedgerCategoryEntity>,
     onDismiss: () -> Unit,
+    recording: Boolean = false,
     onConfirm: (LedgerTemplateEntity) -> Unit,
 ) {
     val selectableAccounts = remember(accounts) { accounts.filter { !it.isArchived }.ifEmpty { accounts } }
@@ -708,15 +781,16 @@ private fun AddTemplateDialog(
     val trimmedName = name.trim()
     val selectedAccount = selectableAccounts.firstOrNull { it.id == selectedAccountId }
     val currency = selectedAccount?.currency ?: MoreSupportedCurrencies.first()
-    val parsedAmount = remember(amountText, currency) { LedgerMoney.parseMinorUnits(amountText, currency) }
-    val canSave = trimmedName.isNotEmpty() && selectedAccount != null && parsedAmount != null && parsedAmount > 0L
+    val parsedAmount = remember(amountText, currency) { parseLocalizedMinor(amountText, currency) }
+    var extra by remember(item?.id) { mutableStateOf<List<DraftMovement>?>(null) }
+    val canSave = trimmedName.isNotEmpty() && selectedAccount != null && parsedAmount != null && parsedAmount > 0L && extra != null
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (item != null) "Edit template" else "New template") },
+        title = { Text(if (recording) "Record transaction" else if (item != null) "Edit template" else "New template") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                if (!recording) OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Template name") },
@@ -730,6 +804,8 @@ private fun AddTemplateDialog(
                     onSelect = { selectedAccountId = it },
                 )
                 TransactionTypeChipRow(isExpense = isExpense, onSelect = { isExpense = it })
+                val payments = DraftMovementFields(item?.movementsJson, selectableAccounts, selectedAccount, parsedAmount, isExpense, categories)
+                androidx.compose.runtime.SideEffect { extra = payments }
                 if (isExpense) {
                     CategoryBreadcrumbPickerField(
                         label = "Category",
@@ -764,6 +840,7 @@ private fun AddTemplateDialog(
                             item?.id ?: UUID.randomUUID().toString(), trimmedName,
                             selectedAccount.id, parsedAmount, isExpense, note.trim(),
                             if (isExpense) categoryId else null,
+                            extra?.encodeMovements(),
                         ))
                     }
                 },
@@ -833,7 +910,7 @@ private fun TransactionTypeChipRow(isExpense: Boolean, onSelect: (Boolean) -> Un
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AccountChipSelector(
+internal fun AccountChipSelector(
     accounts: List<LedgerAccount>,
     selectedAccountId: String,
     emptyMessage: String,

@@ -70,7 +70,21 @@ private fun <I> documentLauncher(contract: ActivityResultContract<I, Uri?>, onRe
     return rememberLauncherForActivityResult(contract) { pending = it }
 }
 
+sealed interface BackupAction {
+    data class Import(val json: String, val merge: Boolean) : BackupAction
+    data object Erase : BackupAction
+    data object Recover : BackupAction
+    data object DeleteRecovery : BackupAction
+}
+
 fun mergeSnapshots(current: LedgerSnapshot, incoming: LedgerSnapshot): LedgerSnapshot {
+    val localAccounts = current.accounts.associateBy { it.id }
+    for (account in incoming.accounts) {
+        val local = localAccounts[account.id] ?: continue
+        require(local.currency == account.currency && local.type == account.type) {
+            "Account \"${local.name}\" has a different type or currency. Use Replace to restore the backup exactly."
+        }
+    }
     fun <T, K> mergeBy(base: List<T>, extra: List<T>, key: (T) -> K): List<T> {
         val seen = base.map(key).toHashSet()
         return base + extra.filter { seen.add(key(it)) }
@@ -94,6 +108,9 @@ fun mergeSnapshots(current: LedgerSnapshot, incoming: LedgerSnapshot): LedgerSna
         metalPurchases = mergeBy(current.metalPurchases, incoming.metalPurchases) { it.id },
         metalSales = mergeBy(current.metalSales, incoming.metalSales) { it.id },
         metalPrices = mergeBy(current.metalPrices, incoming.metalPrices) { it.accountId to it.metal.lowercase() },
+        metalQuotes = (current.metalQuotes + incoming.metalQuotes)
+            .groupBy { it.metal.lowercase() }
+            .values.map { quotes -> quotes.maxBy { it.fetchedAt } },
         investmentEntries = mergeBy(current.investmentEntries, incoming.investmentEntries) { it.id },
     )
 }
@@ -137,9 +154,8 @@ private fun csvEscape(value: String): String {
 @Composable
 fun ImportBackupScreen(
     snapshot: LedgerSnapshot,
-    onImportJson: suspend (String) -> String,
-    onMergeJson: suspend (String) -> String = onImportJson,
-    onEraseLedger: () -> Unit = {},
+    hasRecovery: Boolean,
+    onBackup: suspend (BackupAction) -> String,
     onImportStatementRows: suspend (List<PreparedImportRow>, Boolean) -> String = { _, _ -> "Statement import unavailable." },
 ) {
     val colors = LocalLedgerColors.current
@@ -150,6 +166,18 @@ fun ImportBackupScreen(
     var pendingRestore by remember { mutableStateOf<Pair<String, LedgerSnapshot>?>(null) }
     var restoreAsMerge by remember { mutableStateOf(false) }
     var confirmEraseStep by remember { mutableStateOf(0) }
+    var recoveryAction by remember { mutableStateOf<BackupAction?>(null) }
+
+    fun applyBackup(action: BackupAction) {
+        scope.launch {
+            busy = true
+            try {
+                status = onBackup(action)
+            } finally {
+                busy = false
+            }
+        }
+    }
     var showStatementImport by remember { mutableStateOf(false) }
 
     val save = documentLauncher(CreateDocument("application/json")) { uri ->
@@ -237,7 +265,7 @@ fun ImportBackupScreen(
                 if (snapshot.isEmptyForImport()) {
                     "Restore a complete v1 backup (.pocketledger or .json) into this empty ledger. Maximum 12 MiB total."
                 } else {
-                    "Merge a v1 backup (.pocketledger or .json) into your current ledger (skipping existing IDs), or erase first for a clean restore."
+                    "Merge new records and newer metal quotes, or replace this ledger after saving a local recovery copy."
                 },
                 color = colors.textSecondary,
                 fontSize = 13.sp,
@@ -251,6 +279,26 @@ fun ImportBackupScreen(
                 enabled = !busy,
             ) {
                 Text(if (snapshot.isEmptyForImport()) "Choose backup file" else "Merge backup file")
+            }
+            if (!snapshot.isEmptyForImport()) {
+                OutlinedButton(onClick = {
+                    restoreAsMerge = false
+                    restore.launch(arrayOf("*/*"))
+                }, enabled = !busy) {
+                    Text("Replace from backup", color = colors.expense)
+                }
+            }
+        }
+        if (hasRecovery) {
+            LedgerCard {
+                Text("Local recovery copy", color = colors.textPrimary, fontSize = 16.sp)
+                Text("Contains the ledger and receipts from before your last erase or replacement.", color = colors.textSecondary)
+                OutlinedButton(onClick = { recoveryAction = BackupAction.Recover }, enabled = !busy) {
+                    Text("Restore recovery copy")
+                }
+                OutlinedButton(onClick = { recoveryAction = BackupAction.DeleteRecovery }, enabled = !busy) {
+                    Text("Delete recovery copy", color = colors.expense)
+                }
             }
         }
         LedgerCard {
@@ -271,7 +319,7 @@ fun ImportBackupScreen(
                 Text("Erase ledger data", color = colors.expense, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
                 androidx.compose.foundation.layout.Spacer(Modifier.height(4.dp))
                 Text(
-                    "Permanently deletes all accounts, transactions, loans, budgets, and receipts on this device. Save a backup first.",
+                    "Clears this ledger after saving a local recovery copy, replacing any older copy. Export a backup first.",
                     color = colors.textSecondary,
                     fontSize = 13.sp,
                 )
@@ -300,22 +348,37 @@ fun ImportBackupScreen(
         )
     }
 
-    pendingRestore?.let { (json, preview) ->
+    recoveryAction?.let { action ->
+        val deleting = action == BackupAction.DeleteRecovery
         LedgerConfirmDialog(
-            title = if (restoreAsMerge) "Merge backup into ledger?" else "Restore backup?",
+            title = if (deleting) "Delete recovery copy?" else "Restore recovery copy?",
+            body = if (deleting) "Permanently remove the recovery copy and its receipts. Your active ledger will stay unchanged."
+                else "This replaces the active ledger. Export a backup first to keep any changes since the copy was saved.",
+            confirmLabel = if (deleting) "Delete" else "Restore",
+            destructive = true,
+            onConfirm = {
+                recoveryAction = null
+                applyBackup(action)
+            },
+            onDismiss = { recoveryAction = null },
+        )
+    }
+    pendingRestore?.let { (json, preview) ->
+        val replacing = !restoreAsMerge && !snapshot.isEmptyForImport()
+        LedgerConfirmDialog(
+            title = if (restoreAsMerge) "Merge backup into ledger?" else if (replacing) "Replace ledger?" else "Restore backup?",
             body = if (restoreAsMerge) {
-                "Will merge new records from ${preview.accounts.size} accounts, ${preview.entries.size} entries, ${preview.loans.size} loans, ${preview.budgets.size} budgets, and ${preview.receipts.size} receipts. Existing IDs are kept."
+                "Will merge new records from ${preview.accounts.size} accounts, ${preview.entries.size} entries, ${preview.loans.size} loans, ${preview.budgets.size} budgets, and ${preview.receipts.size} receipts. Existing records are kept except for newer metal quotes."
+            } else if (replacing) {
+                "Replace all current data with ${preview.accounts.size} accounts, ${preview.entries.size} entries and ${preview.receipts.size} receipts? The current ledger will replace any previous recovery copy."
             } else {
                 "Ready to restore ${preview.accounts.size} accounts, ${preview.entries.size} entries, ${preview.loans.size} loans, ${preview.budgets.size} budgets, and ${preview.receipts.size} receipts."
             },
-            confirmLabel = if (restoreAsMerge) "Merge" else "Restore",
+            confirmLabel = if (restoreAsMerge) "Merge" else if (replacing) "Replace" else "Restore",
+            destructive = replacing,
             onConfirm = {
                 pendingRestore = null
-                scope.launch {
-                    busy = true
-                    status = if (restoreAsMerge) onMergeJson(json) else onImportJson(json)
-                    busy = false
-                }
+                applyBackup(BackupAction.Import(json, restoreAsMerge))
             },
             onDismiss = { pendingRestore = null },
         )
@@ -323,7 +386,7 @@ fun ImportBackupScreen(
     if (confirmEraseStep == 1) {
         LedgerConfirmDialog(
             title = "Erase all ledger data?",
-            body = "This removes every account, transaction, loan, budget, and receipt stored on this device. Make sure you have saved a backup first.",
+            body = "This clears your active ledger and saves it as a local recovery copy, overwriting any previous copy.",
             confirmLabel = "Continue",
             destructive = true,
             onConfirm = { confirmEraseStep = 2 },
@@ -331,13 +394,13 @@ fun ImportBackupScreen(
         )
     } else if (confirmEraseStep == 2) {
         LedgerConfirmDialog(
-            title = "Confirm permanent erase",
-            body = "This cannot be undone. Erase the local ledger now?",
+            title = "Confirm erase",
+            body = "Erase the active ledger now? The local recovery copy will remain until deleted or replaced.",
             confirmLabel = "Erase everything",
             destructive = true,
             onConfirm = {
                 confirmEraseStep = 0
-                onEraseLedger()
+                applyBackup(BackupAction.Erase)
                 status = "Local ledger erased."
             },
             onDismiss = { confirmEraseStep = 0 },
@@ -373,6 +436,10 @@ fun ReceiptAttachments(
     val scope = rememberCoroutineScope()
     var error by remember(entryId) { mutableStateOf("") }
     var selected by rememberSaveable(entryId) { mutableStateOf<String?>(null) }
+    var previewId by rememberSaveable(entryId) { mutableStateOf<String?>(null) }
+    receipts.firstOrNull { it.id == previewId }?.let { receipt ->
+        ReceiptPreview(receipt) { previewId = null }
+    }
     val save = documentLauncher(CreateDocument("application/octet-stream")) { uri ->
         val receipt = receipts.firstOrNull { it.id == selected }
         if (receipt != null) scope.launch {
@@ -411,7 +478,7 @@ fun ReceiptAttachments(
     Column(Modifier.fillMaxWidth()) {
         Text(subtitle)
         receipts.forEach { receipt ->
-            Text(receipt.fileName)
+            TextButton(onClick = { previewId = receipt.id }) { Text("Preview · ${receipt.fileName}") }
             Row {
                 TextButton(onClick = { selected = receipt.id; save.launch(receipt.fileName) }) { Text("Save a copy") }
                 TextButton(onClick = { onRemove(receipt) }) { Text("Remove") }

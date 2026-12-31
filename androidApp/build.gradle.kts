@@ -8,7 +8,10 @@ plugins {
 android {
     namespace = "com.josephlteif.pocketledger"
     compileSdk = 35
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 
     defaultConfig {
         applicationId = "com.josephlteif.pocketledger"
@@ -38,6 +41,9 @@ kotlin {
 
 dependencies {
     implementation(project(":shared"))
+    implementation("com.google.mlkit:genai-prompt:1.0.0")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.android.billingclient:billing-ktx:7.1.1")
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.biometric:biometric:1.1.0")

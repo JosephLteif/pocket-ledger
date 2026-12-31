@@ -94,8 +94,9 @@ fun ExchangeRatesMainScreen(
                             .clickable { editing = rate; showSheet = true }
                             .padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        Icon(LedgerIcons.SwapHoriz, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 "1 ${rate.baseCurrency} = ${rate.rateText} ${rate.quoteCurrency}",
@@ -187,7 +188,7 @@ private fun ExchangeRateEditorSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberExpandedSheetState(),
         containerColor = colors.background,
     ) {
         Column(

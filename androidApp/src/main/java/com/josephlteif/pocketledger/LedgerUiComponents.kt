@@ -3,8 +3,10 @@ package com.josephlteif.pocketledger
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,11 +19,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -32,20 +40,26 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -62,6 +76,33 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 private val ShortDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun rememberExpandedSheetState(): SheetState {
+    val dismissThresholdPx = with(LocalDensity.current) { 180.dp.toPx() }
+    var expandedOffset by remember { mutableFloatStateOf(Float.NaN) }
+    var stateRef by remember { mutableStateOf<SheetState?>(null) }
+    val state = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { target ->
+            if (target != SheetValue.Hidden) return@rememberModalBottomSheetState true
+            val currentOffset = runCatching { stateRef?.requireOffset() }.getOrNull() ?: return@rememberModalBottomSheetState false
+            val baseOffset = expandedOffset
+            if (baseOffset.isNaN()) false else (currentOffset - baseOffset) >= dismissThresholdPx
+        },
+    )
+    stateRef = state
+    LaunchedEffect(state) {
+        snapshotFlow { state.currentValue to runCatching { state.requireOffset() }.getOrNull() }
+            .collect { (value, offset) ->
+                if (value == SheetValue.Expanded && offset != null && (expandedOffset.isNaN() || offset < expandedOffset)) {
+                    expandedOffset = offset
+                }
+            }
+    }
+    return state
+}
 
 fun formatEpochDate(epochMillis: Long): String =
     Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()).toLocalDate().format(ShortDateFormatter)
@@ -340,7 +381,7 @@ fun CategoryBreadcrumbPickerField(
         }
         ModalBottomSheet(
             onDismissRequest = { showSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            sheetState = rememberExpandedSheetState(),
             containerColor = colors.background,
         ) {
             Column(
@@ -403,6 +444,340 @@ private fun CategoryPickerRow(text: String, selected: Boolean, onClick: () -> Un
         )
         if (selected) {
             Icon(Icons.Filled.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+object LedgerIcons {
+    val Eye: ImageVector by lazy {
+        ImageVector.Builder("Eye", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(2f, 12f)
+                curveTo(4.5f, 7.5f, 8.2f, 5.5f, 12f, 5.5f)
+                curveTo(15.8f, 5.5f, 19.5f, 7.5f, 22f, 12f)
+                curveTo(19.5f, 16.5f, 15.8f, 18.5f, 12f, 18.5f)
+                curveTo(8.2f, 18.5f, 4.5f, 16.5f, 2f, 12f)
+                close()
+            }
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(12f, 9.2f)
+                arcTo(2.8f, 2.8f, 0f, true, true, 11.99f, 9.2f)
+                close()
+            }
+        }.build()
+    }
+
+    val EyeOff: ImageVector by lazy {
+        ImageVector.Builder("EyeOff", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(3f, 3f)
+                lineTo(21f, 21f)
+                moveTo(10.6f, 10.6f)
+                arcTo(2.5f, 2.5f, 0f, false, false, 13.4f, 13.4f)
+                moveTo(9.4f, 5.8f)
+                curveTo(10.2f, 5.6f, 11.1f, 5.5f, 12f, 5.5f)
+                curveTo(15.8f, 5.5f, 19.5f, 7.5f, 22f, 12f)
+                curveTo(21.1f, 13.6f, 20f, 15f, 18.7f, 16f)
+                moveTo(6.3f, 7.2f)
+                curveTo(4.6f, 8.3f, 3.1f, 10f, 2f, 12f)
+                curveTo(4.5f, 16.5f, 8.2f, 18.5f, 12f, 18.5f)
+                curveTo(13.5f, 18.5f, 15f, 18.1f, 16.4f, 17.5f)
+            }
+        }.build()
+    }
+
+    val Sliders: ImageVector by lazy {
+        ImageVector.Builder("Sliders", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+            ) {
+                moveTo(4f, 6f); lineTo(20f, 6f)
+                moveTo(4f, 12f); lineTo(20f, 12f)
+                moveTo(4f, 18f); lineTo(20f, 18f)
+            }
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(9f, 4f); arcTo(2f, 2f, 0f, true, true, 8.99f, 4f); close()
+                moveTo(15f, 10f); arcTo(2f, 2f, 0f, true, true, 14.99f, 10f); close()
+                moveTo(10f, 16f); arcTo(2f, 2f, 0f, true, true, 9.99f, 16f); close()
+            }
+        }.build()
+    }
+
+    val SwapHoriz: ImageVector by lazy {
+        ImageVector.Builder("SwapHoriz", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(7f, 8f); lineTo(19f, 8f)
+                moveTo(15f, 4f); lineTo(19f, 8f); lineTo(15f, 12f)
+                moveTo(17f, 16f); lineTo(5f, 16f)
+                moveTo(9f, 12f); lineTo(5f, 16f); lineTo(9f, 20f)
+            }
+        }.build()
+    }
+
+    val Tag: ImageVector by lazy {
+        ImageVector.Builder("Tag", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(20.6f, 13.4f)
+                lineTo(13.4f, 20.6f)
+                arcTo(2f, 2f, 0f, false, true, 10.6f, 20.6f)
+                lineTo(3.5f, 13.5f)
+                lineTo(3.5f, 3.5f)
+                lineTo(13.5f, 3.5f)
+                lineTo(20.6f, 10.6f)
+                arcTo(2f, 2f, 0f, false, true, 20.6f, 13.4f)
+                close()
+            }
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(8.5f, 7f); arcTo(1.5f, 1.5f, 0f, true, true, 8.49f, 7f); close()
+            }
+        }.build()
+    }
+
+    val Bank: ImageVector by lazy {
+        ImageVector.Builder("Bank", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(3f, 9f); lineTo(12f, 4f); lineTo(21f, 9f); close()
+                moveTo(5f, 10f); lineTo(5f, 18f)
+                moveTo(9.5f, 10f); lineTo(9.5f, 18f)
+                moveTo(14.5f, 10f); lineTo(14.5f, 18f)
+                moveTo(19f, 10f); lineTo(19f, 18f)
+                moveTo(3f, 20f); lineTo(21f, 20f)
+            }
+        }.build()
+    }
+
+    val Cash: ImageVector by lazy {
+        ImageVector.Builder("Cash", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(3f, 7f); lineTo(21f, 7f); lineTo(21f, 17f); lineTo(3f, 17f); close()
+                moveTo(12f, 9.5f); arcTo(2.5f, 2.5f, 0f, true, true, 11.99f, 9.5f); close()
+            }
+        }.build()
+    }
+
+    val Diamond: ImageVector by lazy {
+        ImageVector.Builder("Diamond", 24.dp, 24.dp, 24f, 24f).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(12f, 3f); lineTo(21f, 12f); lineTo(12f, 21f); lineTo(3f, 12f); close()
+            }
+        }.build()
+    }
+
+    val TrendUp: ImageVector by lazy {
+        ImageVector.Builder("TrendUp", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(3f, 17f); lineTo(9f, 11f); lineTo(13f, 15f); lineTo(21f, 7f)
+                moveTo(16f, 7f); lineTo(21f, 7f); lineTo(21f, 12f)
+            }
+        }.build()
+    }
+
+    val ArrowDownLeft: ImageVector by lazy {
+        ImageVector.Builder("ArrowDownLeft", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2.1f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(17f, 7f); lineTo(7f, 17f)
+                moveTo(15f, 17f); lineTo(7f, 17f); lineTo(7f, 9f)
+            }
+        }.build()
+    }
+}
+
+@Composable
+fun LedgerToolbarPill(
+    modifier: Modifier = Modifier,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val colors = LocalLedgerColors.current
+    Surface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = colors.surfaceElevated.copy(alpha = 0.85f),
+        border = BorderStroke(1.dp, colors.divider),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content,
+        )
+    }
+}
+
+@Composable
+fun LedgerBackCircleButton(onClick: () -> Unit) {
+    val colors = LocalLedgerColors.current
+    Surface(
+        shape = CircleShape,
+        color = colors.surfaceElevated.copy(alpha = 0.85f),
+        border = BorderStroke(1.dp, colors.divider),
+        modifier = Modifier.padding(start = 8.dp).size(40.dp).clickable(onClick = onClick),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back",
+                tint = colors.textPrimary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+fun LedgerMonthPillSwitcher(
+    label: String,
+    canPrevious: Boolean,
+    canNext: Boolean,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalLedgerColors.current
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = CircleShape,
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.divider),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onPrevious, enabled = canPrevious) {
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                    contentDescription = "Previous",
+                    tint = if (canPrevious) colors.textPrimary else colors.textTertiary,
+                )
+            }
+            Text(
+                text = label,
+                color = colors.textPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            IconButton(onClick = onNext, enabled = canNext) {
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = "Next",
+                    tint = if (canNext) colors.textPrimary else colors.textTertiary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun LedgerPrivacyGate(
+    onReveal: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val colors = LocalLedgerColors.current
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 64.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = LedgerIcons.EyeOff,
+            contentDescription = null,
+            tint = colors.textSecondary,
+            modifier = Modifier.size(48.dp),
+        )
+        Text(
+            text = "Financial amounts hidden",
+            color = colors.textPrimary,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = "Reveal amounts to continue editing.",
+            color = colors.textSecondary,
+            fontSize = 14.sp,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(8.dp))
+        TextButton(onClick = onReveal) {
+            Icon(LedgerIcons.Eye, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Reveal", color = colors.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        }
+        TextButton(onClick = onClose) {
+            Text("Close editor", color = colors.accent, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+fun accountTypeIcon(type: String): ImageVector = when (type) {
+    "bankAccount" -> LedgerIcons.Bank
+    "physicalAsset" -> LedgerIcons.Diamond
+    "investment" -> LedgerIcons.TrendUp
+    else -> LedgerIcons.Cash
+}
+
+@Composable
+fun AccountTypeBadgeIcon(
+    type: String,
+    tint: Color = LocalLedgerColors.current.income,
+    size: Int = 36,
+) {
+    val colors = LocalLedgerColors.current
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = colors.surfaceElevated,
+        border = BorderStroke(0.75.dp, colors.divider),
+        modifier = Modifier.size(size.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = accountTypeIcon(type),
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size((size * 0.52f).dp),
+            )
         }
     }
 }

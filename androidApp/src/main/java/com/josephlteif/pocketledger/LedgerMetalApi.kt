@@ -79,6 +79,16 @@ object LedgerMetalApi {
             }
         }
     }
+
+    suspend fun fetchAndStoreUsdPerOunce(
+        metal: String,
+        dao: LedgerDao,
+        force: Boolean = false,
+    ): MetalSpotQuote? {
+        val quote = fetchUsdPerOunce(metal, force) ?: return null
+        dao.upsert(LedgerMetalQuoteEntity(quote.metal, quote.usdPerTroyOunce.toPlainString(), quote.fetchedAtMillis))
+        return quote
+    }
 }
 
 fun parseGoldApiPrice(jsonBody: String): BigDecimal? =

@@ -29,6 +29,43 @@ class LedgerBackupTest {
         loanContacts = listOf(LedgerLoanContactEntity(id(), "A")),
     )
 
+    @Test fun preservesScheduleRunTimeAndReminderAfterEditingImportedBackup() {
+        val timed = snapshot.schedules.single().copy(minuteOfDay = 781, reminderTiming = "oneHourBefore")
+        val imported = requireNotNull(parseV1BackupJson(exportSnapshotAsV1Json(snapshot.copy(schedules = listOf(timed)))))
+        assertEquals(timed, imported.schedules.single())
+        val edited = timed.copy(minuteOfDay = 997, reminderTiming = null)
+        val restored = requireNotNull(parseV1BackupJson(exportSnapshotAsV1Json(imported.copy(schedules = listOf(edited)))))
+        assertEquals(edited, restored.schedules.single())
+    }
+
+    @Test fun transferScheduleAndSplitTemplateRoundTripAndPostAllLegs() {
+        val second = LedgerAccount(id(), "Bank", "USD", 0)
+        val transfer = DraftMovement(second.id, 300, false, null, true)
+        val split = DraftMovement(second.id, 150, true, category.id, false)
+        val source = snapshot.copy(
+            accounts = listOf(account, second),
+            schedules = listOf(snapshot.schedules.single().copy(categoryId = null, movementsJson = listOf(transfer).encodeMovements())),
+            templates = listOf(snapshot.templates.single().copy(movementsJson = listOf(split).encodeMovements())),
+        )
+        val restored = requireNotNull(parseV1BackupJson(exportSnapshotAsV1Json(source)))
+        assertEquals(listOf(transfer), restored.schedules.single().movementsJson.extraMovements())
+        assertEquals(listOf(split), restored.templates.single().movementsJson.extraMovements())
+        val record = restored.schedules.single().recordOccurrence(1736500000250)
+        assertEquals(2, record.entries.size)
+        assertTrue(record.entries.all { it.isTransfer && it.transactionId == record.entry.transactionId })
+        assertEquals(listOf(true, false), record.entries.map { it.isExpense })
+        assertEquals(listOf(account.id, second.id), record.entries.map { it.accountId })
+        assertEquals(2, record.entries.map { it.id }.distinct().size)
+        assertEquals(restored.schedules, parseV1BackupJson(exportSnapshotAsV1Json(restored))?.schedules)
+    }
+
+    @Test fun archiveCanExceedIndividualReceiptLimit() {
+        val json = JSONObject(exportSnapshotAsV1Json(snapshot))
+        json.getJSONObject("data").put("extraMetadata", "x".repeat(MAX_RECEIPT_BYTES))
+        val restored = requireNotNull(parseV1BackupJson(json.toString()))
+        assertTrue(requireNotNull(restored.archive).json.length > MAX_RECEIPT_BYTES)
+    }
+
     @Test fun restoresAllTablesAndReceiptBytes() {
         val json = exportSnapshotAsV1Json(snapshot)
         val restored = requireNotNull(parseV1BackupJson(json))

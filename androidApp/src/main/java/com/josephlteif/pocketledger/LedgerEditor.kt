@@ -48,8 +48,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.josephlteif.pocketledger.shared.LedgerMoney
 import com.josephlteif.pocketledger.shared.LedgerConversion
+import com.josephlteif.pocketledger.shared.LedgerStoreReducers
 import java.text.DecimalFormatSymbols
 import kotlin.math.abs
 
@@ -97,7 +97,7 @@ fun AccountEditorSheet(
     onSave: (AccountSaveRequest) -> Unit,
 ) {
     val colors = LocalLedgerColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberExpandedSheetState()
     val separator = DecimalFormatSymbols.getInstance().decimalSeparator
 
     var name by rememberSaveable(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
@@ -122,7 +122,9 @@ fun AccountEditorSheet(
     val openingMinor = parseOpeningMinor(amount, currency, separator)
     val amountError = validateOpeningAmount(amount, currency, openingMinor)
     val valuation = evaluateMetalValuation(metalQty, metalSpot, currency, separator, openingMinor)
-    val canSave = isAccountFormValid(name, openingMinor, amountError, isPhysicalAsset, valuation) && !busy
+    val canSave = LedgerStoreReducers.validateAccountName(name) &&
+        LedgerStoreReducers.validateAccountOpeningBalance(existing?.currency ?: currency, currency) &&
+        isAccountFormValid(name, openingMinor, amountError, isPhysicalAsset, valuation) && !busy
 
     ModalBottomSheet(
         onDismissRequest = dismiss,
@@ -567,7 +569,7 @@ private fun accountSheetTitle(existing: LedgerAccount?, accountType: String): St
 
 private fun parseOpeningMinor(amount: String, currency: String, separator: Char): Long? {
     if (amount.isBlank()) return 0L
-    return LedgerMoney.parseMinorUnits(amount.trim().replace(separator, '.'), currency)
+    return parseLocalizedMinor(amount, currency, separator)
 }
 
 private fun validateOpeningAmount(amount: String, currency: String, minor: Long?): String? = when {
@@ -587,7 +589,7 @@ private fun evaluateMetalValuation(
     val parsedQty = tradeQuantity(qtyText.trim().replace(separator, '.'))
     val qtyError = if (qtyText.isNotBlank() && parsedQty == null) "Enter a positive quantity." else null
     val parsedSpot = if (spotText.isBlank()) null
-        else LedgerMoney.parseMinorUnits(spotText.trim().replace(separator, '.'), currency)
+        else parseLocalizedMinor(spotText, currency, separator)
     val spotError = when {
         spotText.isBlank() -> null
         parsedSpot == null && currency == "LBP" -> "Enter a whole number in LBP."
@@ -634,7 +636,7 @@ private fun buildSaveRequest(
     val normalizedQty = metalQty.trim().replace(separator, '.').takeIf { it.isNotEmpty() }
     return AccountSaveRequest(
         existing = existing,
-        name = name.trim(),
+        name = LedgerStoreReducers.normalizeAccountName(name),
         openingMinor = openingMinor,
         currency = currency,
         type = accountType,

@@ -63,7 +63,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.josephlteif.pocketledger.shared.CategoryNode
 import com.josephlteif.pocketledger.shared.LedgerCategories
-import com.josephlteif.pocketledger.shared.LedgerMoney
 import com.josephlteif.pocketledger.shared.RecurrenceFrequency
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -74,8 +73,68 @@ import java.util.UUID
 
 private val ScheduleDateFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy")
 
+internal fun LedgerScheduleEntity.nextRunInstant(): java.time.Instant =
+    LocalDate.of(nextYear, nextMonth, nextDay).atTime(minuteOfDay / 60, minuteOfDay % 60)
+        .atZone(java.time.ZoneId.systemDefault()).toInstant()
+
+internal fun backfillScheduleTimes(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+    val json = db.query("SELECT json FROM LedgerArchiveEntity LIMIT 1").use {
+        if (!it.moveToFirst()) return
+        it.getString(0)
+    }
+    val rows = runCatching { org.json.JSONObject(json).optJSONArray("scheduledTransactions") }.getOrNull() ?: return
+    for (index in 0 until rows.length()) {
+        val row = rows.optJSONObject(index) ?: continue
+        val date = try {
+            java.time.Instant.parse(row.optString("nextRunDate")).atZone(java.time.ZoneId.systemDefault())
+        } catch (_: java.time.DateTimeException) { continue }
+        val timing = if (row.isNull("reminderTiming")) null else row.optString("reminderTiming")
+        db.execSQL("UPDATE LedgerScheduleEntity SET minuteOfDay = ?, reminderTiming = ? WHERE id = ?",
+            arrayOf(date.hour * 60 + date.minute, timing, row.optString("id")))
+    }
+}
+
+internal fun LedgerScheduleEntity.payments(): List<DraftMovement> {
+    val extra = movementsJson.extraMovements()
+    return listOf(DraftMovement(accountId, amountMinor, isExpense, categoryId, extra.firstOrNull()?.transfer == true)) + extra
+}
+
+internal data class ScheduleRecord(val before: LedgerScheduleEntity, val after: LedgerScheduleEntity, val entries: List<LedgerEntry>) {
+    val entry get() = entries.first()
+}
+
+internal fun LedgerScheduleEntity.recordOccurrence(at: Long): ScheduleRecord {
+    val entry = LedgerEntry(
+        UUID.randomUUID().toString(), accountId, amountMinor, isExpense,
+        note.ifBlank { "Scheduled" }, at, categoryId = categoryId,
+    )
+    var after = copy(lastRunDate = at, lastSkippedDate = null)
+    do {
+        val next = after.nextOccurrence()
+        after = if (next == null) after.copy(isEnabled = false)
+        else after.copy(nextYear = next.year, nextMonth = next.month, nextDay = next.day)
+    } while (after.isOccurrenceDue(at / 1000.0))
+    return ScheduleRecord(this, after, entry.withDraftMovements(movementsJson))
+}
+
+internal fun dueScheduleRecords(schedules: List<LedgerScheduleEntity>, now: Long): List<ScheduleRecord> = buildList {
+    for (schedule in schedules) {
+        var current = schedule
+        while (current.isOccurrenceDue(now / 1000.0)) {
+            val due = current.nextRunInstant().toEpochMilli()
+            val record = current.recordOccurrence(due)
+            add(record)
+            // The next snapshot triggers another pass for very long backlogs.
+            if (size >= 256) return@buildList
+            current = record.after
+        }
+    }
+}
+
 @Composable
 fun ScheduledMainScreen(
+    reminderId: String?,
+    onReminderHandled: () -> Unit,
     snapshot: LedgerSnapshot,
     accountsById: Map<String, LedgerAccount>,
     categoryNodes: Map<String, CategoryNode>,
@@ -87,9 +146,21 @@ fun ScheduledMainScreen(
     onDelete: (LedgerScheduleEntity) -> Unit,
 ) {
     val colors = LocalLedgerColors.current
-    val today = remember { LocalDate.now() }
     var editing by remember { mutableStateOf<LedgerScheduleEntity?>(null) }
     var showCreate by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(reminderId) {
+        if (reminderId != null) {
+            editing = snapshot.schedules.firstOrNull { it.id == reminderId }
+            showCreate = editing != null
+            onReminderHandled()
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(snapshot.schedules) {
+        if (editing?.let { it !in snapshot.schedules } == true) {
+            showCreate = false
+            editing = null
+        }
+    }
     var deleteTarget by remember { mutableStateOf<LedgerScheduleEntity?>(null) }
     var overdueResumeTarget by remember { mutableStateOf<LedgerScheduleEntity?>(null) }
     var recurringPeriodMonthly by rememberSaveable { mutableStateOf(true) }
@@ -97,7 +168,7 @@ fun ScheduledMainScreen(
     val sorted = remember(snapshot.schedules) {
         snapshot.schedules.sortedWith(
             compareByDescending<LedgerScheduleEntity> { it.isEnabled }
-                .thenBy { LocalDate.of(it.nextYear, it.nextMonth, it.nextDay) },
+                .thenBy { it.nextRunInstant() },
         )
     }
     val upcoming = remember(sorted) { sorted.filter { it.isEnabled } }
@@ -108,7 +179,6 @@ fun ScheduledMainScreen(
     val recurringAnnualByCurrency = remember(upcoming, accountsById) {
         val totals = linkedMapOf<String, Long>()
         upcoming.filter { it.isExpense && it.frequency != RecurrenceFrequency.ONCE.name }.forEach { s ->
-            val cur = accountsById[s.accountId]?.currency ?: return@forEach
             val mult = when (s.frequency) {
                 "DAILY" -> 365L
                 "WEEKLY" -> 52L
@@ -116,7 +186,11 @@ fun ScheduledMainScreen(
                 "YEARLY" -> 1L
                 else -> 0L
             }
-            if (mult > 0L) totals[cur] = (totals[cur] ?: 0L) + s.amountMinor * mult
+            for (leg in s.payments()) {
+                if (leg.transfer || mult == 0L) continue
+                val cur = accountsById[leg.accountId]?.currency ?: continue
+                totals[cur] = (totals[cur] ?: 0L) + (if (leg.isExpense) leg.amountMinor else -leg.amountMinor) * mult
+            }
         }
         totals
     }
@@ -160,7 +234,7 @@ fun ScheduledMainScreen(
             LedgerEmptyState(
                 icon = Icons.Filled.DateRange,
                 title = "Nothing scheduled yet",
-                body = "Create a future or recurring transaction and record it with one tap when due.",
+                body = "Due transactions are recorded automatically while Pocket Ledger is open.",
                 actionLabel = "Create schedule",
                 onAction = { editing = null; showCreate = true },
             )
@@ -172,7 +246,6 @@ fun ScheduledMainScreen(
                         schedule = schedule,
                         account = accountsById[schedule.accountId],
                         categoryPath = schedule.categoryId?.let { LedgerCategories.path(it, categoryNodes) },
-                        today = today,
                         balancesHidden = balancesHidden,
                         onRecordNow = { onRunNow(schedule) },
                         onResume = { onToggle(schedule) },
@@ -186,16 +259,14 @@ fun ScheduledMainScreen(
             if (paused.isNotEmpty()) {
                 LedgerSectionHeader("Paused and completed", "${paused.size}")
                 paused.forEach { schedule ->
-                    val nextDate = LocalDate.of(schedule.nextYear, schedule.nextMonth, schedule.nextDay)
                     IosScheduleCard(
                         schedule = schedule,
                         account = accountsById[schedule.accountId],
                         categoryPath = schedule.categoryId?.let { LedgerCategories.path(it, categoryNodes) },
-                        today = today,
                         balancesHidden = balancesHidden,
                         onRecordNow = { onRunNow(schedule) },
                         onResume = {
-                            if (!nextDate.isAfter(today)) overdueResumeTarget = schedule
+                            if (!schedule.nextRunInstant().isAfter(java.time.Instant.now())) overdueResumeTarget = schedule
                             else onToggle(schedule)
                         },
                         onPause = { onToggle(schedule) },
@@ -234,16 +305,13 @@ fun ScheduledMainScreen(
     overdueResumeTarget?.let { target ->
         LedgerConfirmDialog(
             title = "Resume overdue schedule?",
-            body = "An entry was due on ${LocalDate.of(target.nextYear, target.nextMonth, target.nextDay).format(ScheduleDateFmt)}. Record it now or skip to the next run?",
+            body = "All missed entries since ${LocalDate.of(target.nextYear, target.nextMonth, target.nextDay).format(ScheduleDateFmt)} will be recorded on their due dates.",
             confirmLabel = "Record & resume",
             onConfirm = {
                 onToggle(target)
-                onRunNow(target)
                 overdueResumeTarget = null
             },
             onDismiss = {
-                onSkipNext(target)
-                onToggle(target)
                 overdueResumeTarget = null
             },
         )
@@ -255,7 +323,6 @@ private fun IosScheduleCard(
     schedule: LedgerScheduleEntity,
     account: LedgerAccount?,
     categoryPath: String?,
-    today: LocalDate,
     balancesHidden: Boolean,
     onRecordNow: () -> Unit,
     onResume: () -> Unit,
@@ -268,20 +335,21 @@ private fun IosScheduleCard(
     val currency = account?.currency ?: "USD"
     val nextDate = LocalDate.of(schedule.nextYear, schedule.nextMonth, schedule.nextDay)
     val isCompletedOneTime = !schedule.isEnabled && schedule.frequency == RecurrenceFrequency.ONCE.name && schedule.lastRunDate != null
-    val isDue = schedule.isEnabled && !nextDate.isAfter(today)
+    val isDue = schedule.isEnabled && !schedule.nextRunInstant().isAfter(java.time.Instant.now())
+    val nextLabel = "${nextDate.format(ScheduleDateFmt)} · ${java.time.LocalTime.of(schedule.minuteOfDay / 60, schedule.minuteOfDay % 60)}"
     val freqLabel = schedule.frequency.lowercase().replaceFirstChar { it.uppercase() }
     val timingText = when {
         schedule.lastSkippedDate != null && (schedule.lastRunDate == null || schedule.lastSkippedDate > schedule.lastRunDate) ->
             if (schedule.frequency == "ONCE") "Skipped ${formatEpochDate(schedule.lastSkippedDate)}"
-            else "Skipped ${formatEpochDate(schedule.lastSkippedDate)} · Next ${nextDate.format(ScheduleDateFmt)}"
+            else "Skipped ${formatEpochDate(schedule.lastSkippedDate)} · Next $nextLabel"
         schedule.isEnabled -> when {
-            schedule.frequency == "ONCE" -> "Runs on ${nextDate.format(ScheduleDateFmt)}"
+            schedule.frequency == "ONCE" -> "Runs on $nextLabel"
             schedule.frequency == "MONTHLY" && schedule.monthlyRule == "lastDayOfMonth" ->
-                "Next ${nextDate.format(ScheduleDateFmt)} · Last day of each month"
-            else -> "Next ${nextDate.format(ScheduleDateFmt)} · $freqLabel"
+                "Next $nextLabel · Last day of each month"
+            else -> "Next $nextLabel · $freqLabel"
         }
         isCompletedOneTime -> "Completed ${formatEpochDate(schedule.lastRunDate!!)}"
-        else -> "Paused · Next ${nextDate.format(ScheduleDateFmt)}"
+        else -> "Paused · Next $nextLabel"
     }
     var menuOpen by remember { mutableStateOf(false) }
     var showCostDetails by remember { mutableStateOf(false) }
@@ -308,7 +376,7 @@ private fun IosScheduleCard(
                     fontWeight = if (isDue) FontWeight.SemiBold else FontWeight.Medium,
                 )
                 Text(
-                    "${if (schedule.isExpense) "Expense" else "Income"} · ${account?.name ?: "Account unavailable"}",
+                    "${schedule.movementsJson.draftLabel(schedule.isExpense)} · ${account?.name ?: "Account unavailable"}",
                     color = colors.textSecondary,
                     fontSize = 12.sp,
                 )
@@ -322,7 +390,7 @@ private fun IosScheduleCard(
                 fontSize = 15.sp,
             )
         }
-        if (schedule.isEnabled && schedule.isExpense && schedule.frequency != "ONCE") {
+        if (schedule.isEnabled && schedule.isExpense && schedule.frequency != "ONCE" && schedule.movementsJson == null) {
             TextButton(
                 onClick = { showCostDetails = !showCostDetails },
                 contentPadding = PaddingValues(0.dp),
@@ -401,6 +469,8 @@ fun ScheduleEditorSheet(
         mutableStateOf(existing?.let { formatAmount(it.amountMinor, currency).replace(",", "") }.orEmpty())
     }
     var note by rememberSaveable(existing?.id) { mutableStateOf(existing?.note.orEmpty()) }
+    var minuteOfDay by rememberSaveable(existing?.id) { mutableStateOf(existing?.minuteOfDay ?: 540) }
+    var timing by rememberSaveable(existing?.id) { mutableStateOf(existing?.reminderTiming) }
     var nextDate by remember(existing?.id) {
         mutableStateOf(existing?.let { LocalDate.of(it.nextYear, it.nextMonth, it.nextDay) } ?: LocalDate.now().plusMonths(1))
     }
@@ -408,12 +478,13 @@ fun ScheduleEditorSheet(
     var lastDayRule by rememberSaveable(existing?.id) { mutableStateOf(existing?.monthlyRule == "lastDayOfMonth") }
     var isEnabled by rememberSaveable(existing?.id) { mutableStateOf(existing?.isEnabled ?: true) }
 
-    val parsedAmount = LedgerMoney.parseMinorUnits(amountText.replace(sep, '.'), currency)
-    val canSave = selectedAccount != null && parsedAmount != null && parsedAmount > 0L
+    val parsedAmount = parseLocalizedMinor(amountText, currency, sep)
+    var extra by remember(existing?.id) { mutableStateOf<List<DraftMovement>?>(null) }
+    val canSave = selectedAccount != null && parsedAmount != null && parsedAmount > 0L && extra != null
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberExpandedSheetState(),
         containerColor = colors.background,
     ) {
         Column(
@@ -440,11 +511,14 @@ fun ScheduleEditorSheet(
                                 accountId = selectedAccount!!.id,
                                 amountMinor = parsedAmount!!,
                                 isExpense = isExpense,
+                                movementsJson = extra?.encodeMovements(),
                                 note = note.trim(),
                                 frequency = frequency,
                                 nextYear = nextDate.year,
                                 nextMonth = nextDate.monthValue,
                                 nextDay = nextDate.dayOfMonth,
+                                minuteOfDay = minuteOfDay,
+                                reminderTiming = timing,
                                 isEnabled = isEnabled,
                                 categoryId = if (isExpense) categoryId else null,
                                 monthlyDay = nextDate.dayOfMonth,
@@ -469,6 +543,8 @@ fun ScheduleEditorSheet(
                 }
             }
 
+            val payments = DraftMovementFields(existing?.movementsJson, accounts, selectedAccount, parsedAmount, isExpense, categories)
+            androidx.compose.runtime.SideEffect { extra = payments }
             LedgerCard {
                 Text("Amount ($currency)", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
@@ -527,6 +603,7 @@ fun ScheduleEditorSheet(
                     date = nextDate,
                     onDateSelected = { nextDate = it },
                 )
+                ScheduleTimeFields(minuteOfDay, { minuteOfDay = it }, timing) { timing = it }
                 Spacer(Modifier.height(10.dp))
                 Text("Repeats", color = colors.textSecondary, fontSize = 12.sp)
                 Spacer(Modifier.height(4.dp))

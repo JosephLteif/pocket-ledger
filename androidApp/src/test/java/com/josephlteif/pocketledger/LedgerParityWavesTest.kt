@@ -53,6 +53,28 @@ class LedgerParityWavesTest {
     }
 
     @Test
+    fun backupMergeRejectsConflictingAccountTypeOrCurrency() {
+        val account = LedgerAccount("a1", "Gold", "USD", 0L, type = "physicalAsset")
+        val current = LedgerSnapshot(listOf(account), emptyList())
+        for (conflict in listOf(account.copy(type = "cash"), account.copy(currency = "EUR"))) {
+            val result = runCatching { mergeSnapshots(current, current.copy(accounts = listOf(conflict))) }
+            assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+        }
+    }
+
+    @Test
+    fun backupMergeKeepsNewestMetalQuoteRegardlessOfImportOrder() {
+        val old = LedgerMetalQuoteEntity("gold", "2000", 1L)
+        val latest = LedgerMetalQuoteEntity("gold", "2300", 2L)
+        val silver = LedgerMetalQuoteEntity("silver", "30", 2L)
+        val first = LedgerSnapshot(emptyList(), emptyList(), metalQuotes = listOf(old, silver))
+        val second = first.copy(metalQuotes = listOf(latest))
+        val expected = setOf(latest, silver)
+        assertEquals(expected, mergeSnapshots(first, second).metalQuotes.toSet())
+        assertEquals(expected, mergeSnapshots(second, first).metalQuotes.toSet())
+    }
+
+    @Test
     fun goldApiPriceParsesAndConvertsToCurrencyPerGram() {
         val parsed = parseGoldApiPrice("""{"price":3110.34768,"currency":"USD"}""")
         assertEquals(BigDecimal("3110.34768"), parsed)

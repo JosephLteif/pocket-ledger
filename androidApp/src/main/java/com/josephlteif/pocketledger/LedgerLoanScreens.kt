@@ -55,6 +55,8 @@ import kotlin.math.abs
 
 @Composable
 fun LoansMainScreen(
+    reminderId: String?,
+    onReminderHandled: () -> Unit,
     snapshot: LedgerSnapshot,
     balancesHidden: Boolean,
     onOpenAddLoan: () -> Unit,
@@ -78,6 +80,13 @@ fun LoansMainScreen(
     var activeFilter by rememberSaveable { mutableStateOf(LoanFilter.ALL) }
     var selectedPersonKey by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedLoanId by rememberSaveable { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(reminderId) {
+        if (reminderId != null) {
+            selectedPersonKey = null
+            selectedLoanId = reminderId
+            onReminderHandled()
+        }
+    }
     var showManagePeople by rememberSaveable { mutableStateOf(false) }
 
     val selectedLoan = selectedLoanId?.let { id -> snapshot.loans.firstOrNull { it.id == id } }
@@ -85,6 +94,12 @@ fun LoansMainScreen(
         groupLoansByPerson(snapshot.loans, snapshot.loanContacts)
     }
     val selectedPersonGroup = selectedPersonKey?.let { key -> allGroups.firstOrNull { it.key == key } }
+    androidx.activity.compose.BackHandler(enabled = selectedLoan != null || selectedPersonGroup != null) {
+        when {
+            selectedLoan != null -> selectedLoanId = null
+            selectedPersonGroup != null -> selectedPersonKey = null
+        }
+    }
 
     when {
         selectedLoan != null -> {
@@ -234,16 +249,17 @@ private fun LoanOverviewCard(
 private fun LoanCountBadge(label: String, count: Int, tint: Color, modifier: Modifier = Modifier) {
     val colors = LocalLedgerColors.current
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = colors.surfaceElevated.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceElevated.copy(alpha = 0.8f),
         modifier = modifier,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            TabularAmountText(count.toString(), if (count > 0) tint else colors.textSecondary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Text(label, color = colors.textSecondary, fontSize = 11.sp, maxLines = 1)
+            TabularAmountText(count.toString(), colors.accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(label, color = colors.textSecondary, fontSize = 12.sp, maxLines = 1)
         }
     }
 }
@@ -281,10 +297,13 @@ private fun LoanFilterRow(active: LoanFilter, onSelect: (LoanFilter) -> Unit) {
             FilterChip(
                 selected = active == filter,
                 onClick = { onSelect(filter) },
-                label = { Text(filter.label, fontSize = 12.sp) },
+                shape = CircleShape,
+                label = { Text(filter.label, fontSize = 13.sp, fontWeight = FontWeight.Medium) },
                 colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = colors.accent.copy(alpha = 0.16f),
-                    selectedLabelColor = colors.accent,
+                    selectedContainerColor = colors.accent,
+                    selectedLabelColor = Color.White,
+                    containerColor = colors.surface,
+                    labelColor = colors.textPrimary,
                 ),
             )
         }
@@ -375,8 +394,18 @@ private fun LoanPersonDetailScreen(
         val openByCurrency = remember(group.loans) {
             group.loans.filter { !it.isClosed() }.groupBy { it.currency }
         }
-        if (openByCurrency.isNotEmpty()) {
-            LedgerSectionHeader("Net balance")
+        LedgerSectionHeader("Net balance")
+        if (openByCurrency.isEmpty()) {
+            LedgerCard {
+                Text("No outstanding balance.", color = colors.textSecondary, fontSize = 14.sp)
+            }
+            Text(
+                "Settle a nonzero balance across cash or bank accounts. Reciprocal loans are offset first; any remaining amount is applied to the oldest loans.",
+                color = colors.textSecondary,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        } else {
             openByCurrency.forEach { (currency, list) ->
                 val net = list.sumOf { if (it.isLent) it.outstandingMinor() else -it.outstandingMinor() }
                 LedgerCard {
@@ -474,19 +503,31 @@ private fun LoanSummaryRowCard(
     LedgerCard {
         Row(
             modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = colors.surfaceElevated,
+                border = BorderStroke(0.75.dp, colors.divider),
+                modifier = Modifier.size(36.dp),
+            ) {
+                androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        if (loan.isLent) LedgerIcons.TrendUp else LedgerIcons.ArrowDownLeft,
+                        contentDescription = null,
+                        tint = if (loan.isClosed()) colors.textSecondary else tint,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (loan.isLent) "Lent" else "Borrowed", color = tint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    Text("·", color = colors.textSecondary)
-                    Text(status.label, color = statusTint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                }
+                Text(if (loan.isLent) "Lent" else "Borrowed", color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(status.label, color = statusTint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 if (!loan.note.isNullOrBlank()) {
-                    Text(loan.note, color = colors.textPrimary, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(loan.note, color = colors.textSecondary, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                if (loan.settledMinor > 0L && !loan.isClosed()) {
+                if (loan.settledMinor > 0L) {
                     Text(
                         "Settled ${formatCurrencyAmount(loan.settledMinor, loan.currency, balancesHidden)} of ${formatCurrencyAmount(loan.principalMinor, loan.currency, balancesHidden)}",
                         color = colors.textSecondary,
@@ -499,8 +540,15 @@ private fun LoanSummaryRowCard(
                 }.joinToString(" · ")
                 if (meta.isNotEmpty()) Text(meta, color = colors.textSecondary, fontSize = 11.sp)
             }
-            Spacer(Modifier.width(8.dp))
-            TabularAmountText(formatCurrencyAmount(outstanding, loan.currency, balancesHidden), tint, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TabularAmountText(
+                    formatCurrencyAmount(outstanding, loan.currency, balancesHidden),
+                    if (loan.isClosed()) colors.textPrimary else tint,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+            }
         }
     }
 }

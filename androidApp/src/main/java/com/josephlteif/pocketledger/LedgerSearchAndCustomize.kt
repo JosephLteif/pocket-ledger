@@ -61,6 +61,7 @@ import java.util.Calendar
 // ============================================================================
 
 enum class HomeWidget(val title: String, val subtitle: String) {
+    ATTENTION("Needs attention", "Items to review and projected shortfalls"),
     BALANCE("Included balances", "Balances across your currencies"),
     MONTH_SUMMARY("This month", "Current month spending and income"),
     BUDGET_PULSE("Budget pulse", "Progress against this month’s budgets"),
@@ -74,6 +75,7 @@ enum class HomeWidget(val title: String, val subtitle: String) {
 }
 
 val DefaultHomeWidgets: List<HomeWidget> = listOf(
+    HomeWidget.ATTENTION,
     HomeWidget.BALANCE,
     HomeWidget.MONTH_SUMMARY,
     HomeWidget.BUDGET_PULSE,
@@ -90,7 +92,7 @@ fun DashboardCustomizeSheet(
     onUpdate: (List<HomeWidget>) -> Unit,
 ) {
     val colors = LocalLedgerColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberExpandedSheetState()
     val orderedEnabled = remember(enabledWidgets) { enabledWidgets.distinct() }
     val disabledWidgets = remember(orderedEnabled) { HomeWidget.entries.filterNot { it in orderedEnabled } }
     val displayWidgets = orderedEnabled + disabledWidgets
@@ -98,37 +100,63 @@ fun DashboardCustomizeSheet(
     ModalBottomSheet(
         onDismissRequest = dismiss,
         sheetState = sheetState,
-        containerColor = colors.surface,
+        containerColor = colors.background,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             DashboardCustomizeHeader(
                 onDone = dismiss,
                 onReset = { onUpdate(DefaultHomeWidgets) },
             )
-            HorizontalDivider(color = colors.divider)
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                displayWidgets.forEachIndexed { index, widget ->
-                    if (index > 0) HorizontalDivider(color = colors.divider)
-                    val enabledIndex = orderedEnabled.indexOf(widget)
-                    HomeWidgetRow(
-                        widget = widget,
-                        enabled = enabledIndex >= 0,
-                        canMoveUp = enabledIndex > 0,
-                        canMoveDown = enabledIndex in 0 until orderedEnabled.lastIndex,
-                        onMoveUp = { onUpdate(moveWidget(orderedEnabled, enabledIndex, enabledIndex - 1)) },
-                        onMoveDown = { onUpdate(moveWidget(orderedEnabled, enabledIndex, enabledIndex + 1)) },
-                        onToggle = { checked ->
-                            val next = if (checked) orderedEnabled + widget else orderedEnabled - widget
-                            onUpdate(next)
-                        },
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                LedgerCard {
+                    Text(
+                        "Turn widgets on or off. Use the arrows to arrange them into your preferred order.",
+                        color = colors.textSecondary,
+                        fontSize = 13.sp,
                     )
                 }
+                Text("Dashboard widgets", color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 4.dp))
+                LedgerCard {
+                    displayWidgets.forEachIndexed { index, widget ->
+                        if (index > 0) HorizontalDivider(color = colors.divider)
+                        val enabledIndex = orderedEnabled.indexOf(widget)
+                        HomeWidgetRow(
+                            widget = widget,
+                            enabled = enabledIndex >= 0,
+                            canMoveUp = enabledIndex > 0,
+                            canMoveDown = enabledIndex in 0 until orderedEnabled.lastIndex,
+                            onMoveUp = { onUpdate(moveWidget(orderedEnabled, enabledIndex, enabledIndex - 1)) },
+                            onMoveDown = { onUpdate(moveWidget(orderedEnabled, enabledIndex, enabledIndex + 1)) },
+                            onToggle = { checked ->
+                                val next = if (checked) orderedEnabled + widget else orderedEnabled - widget
+                                onUpdate(next)
+                            },
+                        )
+                    }
+                }
+                LedgerCard {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onUpdate(DefaultHomeWidgets) }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Reset dashboard", color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+                Text(
+                    "Reset restores the default widgets and order.",
+                    color = colors.textSecondary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
             }
         }
     }
@@ -143,11 +171,11 @@ private fun DashboardCustomizeHeader(onDone: () -> Unit, onReset: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TextButton(onClick = onDone) {
-            Text("Done", color = colors.accent, fontWeight = FontWeight.SemiBold)
+            Text("Done", color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
         }
-        Text("Customize Home", color = colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Text("Customize dashboard", color = colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
         TextButton(onClick = onReset) {
-            Text("Reset", color = colors.textSecondary)
+            Text("Reset", color = colors.accent, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -164,24 +192,25 @@ private fun HomeWidgetRow(
 ) {
     val colors = LocalLedgerColors.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        Icon(LedgerIcons.Sliders, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 widget.title,
                 color = if (enabled) colors.textPrimary else colors.textSecondary,
                 fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
             )
             Text(widget.subtitle, color = colors.textSecondary, fontSize = 12.sp)
         }
         if (enabled) {
-            IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Move up")
             }
-            IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Move down")
             }
         }
@@ -335,7 +364,7 @@ fun TransactionFilterSheet(
     onApply: (TxFilterState) -> Unit,
 ) {
     val colors = LocalLedgerColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberExpandedSheetState()
     var draft by remember(state) { mutableStateOf(state) }
 
     ModalBottomSheet(
@@ -568,6 +597,7 @@ private fun FilterSheetActions(onReset: () -> Unit, onApply: () -> Unit) {
 
 @Composable
 fun GlobalSearchTab(
+    initialQuery: String = "",
     snapshot: LedgerSnapshot,
     balances: Map<String, Long>,
     balancesHidden: Boolean,
@@ -584,7 +614,7 @@ fun GlobalSearchTab(
         savedSearches = list
         prefs.edit().putString("saved_searches_v1", list.joinToString("\n")).apply()
     }
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable(initialQuery) { mutableStateOf(initialQuery) }
     val needle = query.trim()
     val hasQuery = LedgerSearch.tokens(needle).isNotEmpty()
     val accountsById = remember(snapshot.accounts) { snapshot.accounts.associateBy { it.id } }
@@ -707,13 +737,25 @@ private fun GlobalSearchField(query: String, onQueryChange: (String) -> Unit) {
 @Composable
 private fun SearchPromptCard() {
     val colors = LocalLedgerColors.current
-    LedgerCard {
-        Text("Search your ledger", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(4.dp))
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(Icons.Filled.Search, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(44.dp))
+        Text("Search your ledger", color = colors.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Text(
-            "Find accounts, transactions, notes, loans, and categories across all currencies.",
+            "Find accounts, transactions, descriptions, categories, and currencies.",
             color = colors.textSecondary,
-            fontSize = 13.sp,
+            fontSize = 14.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Enter a search, then tap Save search to reuse it later.",
+            color = colors.textTertiary,
+            fontSize = 12.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
     }
 }
@@ -740,40 +782,42 @@ private fun SearchAccountsCard(
     onOpenAccount: (LedgerAccount) -> Unit,
 ) {
     val colors = LocalLedgerColors.current
-    LedgerCard {
-        Text("Accounts (${accounts.size})", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(6.dp))
-        accounts.forEachIndexed { index, account ->
-            if (index > 0) HorizontalDivider(color = colors.divider)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenAccount(account) }
-                    .padding(vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        account.name,
-                        color = colors.textPrimary,
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LedgerSectionHeader("Accounts", "${accounts.size}")
+        LedgerCard {
+            accounts.forEachIndexed { index, account ->
+                if (index > 0) HorizontalDivider(color = colors.divider)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenAccount(account) }
+                        .padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AccountTypeBadgeIcon(type = account.type, tint = colors.accent)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            account.name,
+                            color = colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "${accountTypeLabel(account.type)} · ${account.currency}",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    TabularAmountText(
+                        formatCurrencyAmount(balances[account.id] ?: 0L, account.currency, balancesHidden),
+                        colors.textPrimary,
                         fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        "${accountTypeLabel(account.type)} · ${account.currency}",
-                        color = colors.textSecondary,
-                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
-                Text(
-                    formatCurrencyAmount(balances[account.id] ?: 0L, account.currency, balancesHidden),
-                    color = colors.textPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
             }
         }
     }
@@ -787,17 +831,18 @@ private fun SearchTransactionsCard(
     onOpenEntry: (LedgerEntry) -> Unit,
 ) {
     val colors = LocalLedgerColors.current
-    LedgerCard {
-        Text("Transactions (${entries.size})", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(6.dp))
-        entries.forEachIndexed { index, entry ->
-            if (index > 0) HorizontalDivider(color = colors.divider)
-            EntryRow(
-                entry = entry,
-                account = accountsById[entry.accountId],
-                balancesHidden = balancesHidden,
-                onClick = { onOpenEntry(entry) },
-            )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LedgerSectionHeader("Transactions", "${entries.size}")
+        LedgerCard {
+            entries.forEachIndexed { index, entry ->
+                if (index > 0) HorizontalDivider(color = colors.divider)
+                EntryRow(
+                    entry = entry,
+                    account = accountsById[entry.accountId],
+                    balancesHidden = balancesHidden,
+                    onClick = { onOpenEntry(entry) },
+                )
+            }
         }
     }
 }
@@ -805,29 +850,31 @@ private fun SearchTransactionsCard(
 @Composable
 private fun SearchLoansCard(loans: List<LedgerLoanEntity>, balancesHidden: Boolean) {
     val colors = LocalLedgerColors.current
-    LedgerCard {
-        Text("Loans (${loans.size})", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(6.dp))
-        loans.forEachIndexed { index, loan ->
-            if (index > 0) HorizontalDivider(color = colors.divider)
-            val remaining = (loan.principalMinor - loan.settledMinor).coerceAtLeast(0L)
-            val direction = if (loan.isLent) "Lent" else "Borrowed"
-            val tint = if (loan.isLent) colors.positive else colors.expense
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(loan.personName, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text("$direction · ${loan.currency}", color = colors.textSecondary, fontSize = 12.sp)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LedgerSectionHeader("Loans", "${loans.size}")
+        LedgerCard {
+            loans.forEachIndexed { index, loan ->
+                if (index > 0) HorizontalDivider(color = colors.divider)
+                val remaining = (loan.principalMinor - loan.settledMinor).coerceAtLeast(0L)
+                val direction = if (loan.isLent) "Lent" else "Borrowed"
+                val tint = if (loan.isLent) colors.positive else colors.expense
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(LedgerIcons.Cash, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(loan.personName, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("$direction · ${loan.currency}", color = colors.textSecondary, fontSize = 12.sp)
+                    }
+                    TabularAmountText(
+                        formatCurrencyAmount(remaining, loan.currency, balancesHidden),
+                        tint,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
-                Text(
-                    formatCurrencyAmount(remaining, loan.currency, balancesHidden),
-                    color = tint,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
             }
         }
     }
@@ -836,23 +883,27 @@ private fun SearchLoansCard(loans: List<LedgerLoanEntity>, balancesHidden: Boole
 @Composable
 private fun SearchCategoriesCard(categories: List<LedgerCategoryEntity>) {
     val colors = LocalLedgerColors.current
-    LedgerCard {
-        Text("Categories (${categories.size})", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(6.dp))
-        categories.forEachIndexed { index, category ->
-            if (index > 0) HorizontalDivider(color = colors.divider)
-            val status = when {
-                category.isArchived -> "Archived"
-                category.includeInTotals -> "Included in totals"
-                else -> "Excluded from totals"
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(category.name, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                Text(status, color = colors.textSecondary, fontSize = 12.sp)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LedgerSectionHeader("Categories", "${categories.size}")
+        LedgerCard {
+            categories.forEachIndexed { index, category ->
+                if (index > 0) HorizontalDivider(color = colors.divider)
+                val status = when {
+                    category.isArchived -> "Archived"
+                    category.includeInTotals -> "Included in totals"
+                    else -> "Excluded from totals"
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(LedgerIcons.Tag, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(category.name, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(status, color = colors.textSecondary, fontSize = 12.sp)
+                    }
+                }
             }
         }
     }

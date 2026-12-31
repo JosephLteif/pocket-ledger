@@ -33,7 +33,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.josephlteif.pocketledger.shared.LedgerMoney
 
 val StarterCategoryNames = listOf("Food", "Bills", "Transport", "Shopping")
 
@@ -62,7 +61,7 @@ object LedgerSetupLogic {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return null to "Enter a name for your first account."
         val raw = openingBalanceText.trim().ifEmpty { "0" }
-        val openingMinor = LedgerMoney.parseMinorUnits(raw, currency)
+        val openingMinor = parseLocalizedMinor(raw, currency)
             ?: return null to "Enter a valid opening balance."
         return SetupAccountDraft(trimmed, type, currency, openingMinor, addStarterCategories) to null
     }

@@ -17,16 +17,39 @@ class LedgerIntegrationTest {
     @get:Rule
     val migrations = MigrationTestHelper(instrumentation, LedgerDatabase::class.java)
 
+    @Test fun archiveLargerThanCursorWindowPreservesUnicode() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, LedgerDatabase::class.java).build()
+        try {
+            val archive = LedgerArchiveEntity(json = """{"note":"${"abc💰".repeat(400_000)}"}""")
+            db.ledger().insert(archive)
+            assertEquals(archive, db.ledger().archive())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test fun photoDecodeBoundsLargeReceiptImages() {
+        val source = android.graphics.Bitmap.createBitmap(3200, 800, android.graphics.Bitmap.Config.ARGB_8888)
+        val output = java.io.ByteArrayOutputStream()
+        source.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output)
+        source.recycle()
+        val decoded = receiptBitmap(output.toByteArray())
+        assertEquals(1600, decoded.width)
+        assertEquals(400, decoded.height)
+        decoded.recycle()
+    }
+
     @Test fun upgradesPreserveExistingRecords() {
-        for (version in 1..7) {
+        for (version in 1..9) {
             val name = "upgrade-test-$version"
             migrations.createDatabase(name, version).apply {
                 execSQL("INSERT INTO LedgerAccount(id,name,currency,openingMinor) VALUES ('a','Cash','USD',10000)")
                 execSQL("INSERT INTO LedgerEntry(id,accountId,amountMinor,isExpense,note,createdAt) VALUES ('e','a',350,1,'Lunch',1)")
                 close()
             }
-            migrations.runMigrationsAndValidate(name, 8, true, MIGRATION_1_2, MIGRATION_2_3,
-                MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).apply {
+            migrations.runMigrationsAndValidate(name, 10, true, MIGRATION_1_2, MIGRATION_2_3,
+                MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+                MIGRATION_8_9, MIGRATION_9_10).apply {
                 query("SELECT openingMinor - amountMinor FROM LedgerAccount JOIN LedgerEntry ON accountId = LedgerAccount.id").use {
                     assertTrue(it.moveToFirst())
                     assertEquals(9650L, it.getLong(0))

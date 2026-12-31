@@ -1,35 +1,49 @@
 package com.josephlteif.pocketledger
 
-import android.graphics.Paint
-import android.graphics.pdf.PdfDocument
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
-import java.io.ByteArrayOutputStream
+import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import androidx.compose.ui.platform.LocalContext
 import com.josephlteif.pocketledger.shared.CategoryNode
 import com.josephlteif.pocketledger.shared.ExchangeRateSpec
-import com.josephlteif.pocketledger.shared.LedgerCategories
 import com.josephlteif.pocketledger.shared.LedgerConversion
+import com.josephlteif.pocketledger.shared.MetricsSnapshotResult
+import com.josephlteif.pocketledger.shared.SnapshotCount
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,8 +57,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.josephlteif.pocketledger.shared.CashFlowMovement
-import com.josephlteif.pocketledger.shared.LedgerSummary
 import com.josephlteif.pocketledger.shared.LedgerTotals
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -53,10 +65,10 @@ import java.util.Calendar
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private enum class MetricsPeriod(val label: String) {
+internal enum class MetricsPeriod(val label: String) {
     MONTH("Month"),
     YEAR("Year"),
-    ALL_TIME("All"),
+    CUSTOM("Custom"),
 }
 
 private enum class MetricsBreakdown(val label: String) {
@@ -69,6 +81,12 @@ private data class CategorySpendItem(
     val totalMinor: Long,
 )
 
+private data class MetricsFlow(
+    val currency: String,
+    val incomeMinorUnits: Long,
+    val expensesMinorUnits: Long,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MetricsScreen(
@@ -78,57 +96,49 @@ fun MetricsScreen(
     categories: Map<String, CategoryNode>,
     balancesHidden: Boolean,
     exchangeRates: List<LedgerExchangeRateEntity> = emptyList(),
+    hasProAccess: Boolean = true,
+    onRequestPro: (ProFeature) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var period by rememberSaveable { mutableStateOf(MetricsPeriod.MONTH) }
     var selectedMonthStr by rememberSaveable { mutableStateOf(YearMonth.now().toString()) }
     var selectedYear by rememberSaveable { mutableStateOf(YearMonth.now().year) }
+    var customStartStr by rememberSaveable { mutableStateOf(LocalDate.now().withDayOfMonth(1).toString()) }
+    var customEndStr by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
     var reportingCurrency by rememberSaveable { mutableStateOf("ALL") }
     var breakdown by rememberSaveable { mutableStateOf(MetricsBreakdown.CATEGORY) }
     var pdfStatus by remember { mutableStateOf("") }
     val selectedMonth = YearMonth.parse(selectedMonthStr)
-    val accountsById = remember(accounts) { accounts.associateBy { it.id } }
+    val customStart = LocalDate.parse(customStartStr)
+    val customEnd = LocalDate.parse(customEndStr)
     val preferences = context.getSharedPreferences("pocket_ledger_prefs", android.content.Context.MODE_PRIVATE)
     var adjustments by remember { mutableStateOf(preferences.getBoolean("metrics_adjustments", false)) }
-    val periodEntries = remember(entries, categories, period, selectedMonth, selectedYear, adjustments) {
-        val zone = ZoneId.systemDefault()
-        val (start, end) = when (period) {
-            MetricsPeriod.MONTH -> {
-                val s = selectedMonth.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
-                val e = selectedMonth.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
-                s to e
-            }
-            MetricsPeriod.YEAR -> {
-                val s = YearMonth.of(selectedYear, 1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
-                val e = YearMonth.of(selectedYear + 1, 1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
-                s to e
-            }
-            MetricsPeriod.ALL_TIME -> Long.MIN_VALUE to Long.MAX_VALUE
-        }
-        entries.filter {
-            (period == MetricsPeriod.ALL_TIME || it.createdAt in start until end) &&
-                LedgerCategories.isIncludedInTotals(it.categoryId, categories, adjustments)
-        }
+    val periodBounds = remember(period, selectedMonth, selectedYear, customStart, customEnd) {
+        metricsPeriodBounds(period, selectedMonth, selectedYear, customStart, customEnd)
     }
+    val metrics = remember(entries, accounts, categories, periodBounds, adjustments) {
+        computeLedgerMetricsSnapshots(
+            entries, accounts, categories, periodBounds.first, periodBounds.second, adjustments,
+        )
+    }
+    val dateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
     val periodLabel = when (period) {
         MetricsPeriod.MONTH -> selectedMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
         MetricsPeriod.YEAR -> selectedYear.toString()
-        MetricsPeriod.ALL_TIME -> "All time"
+        MetricsPeriod.CUSTOM -> "${customStart.format(dateFmt)} – ${customEnd.format(dateFmt)}"
     }
     val exportPdf = rememberLauncherForActivityResult(CreateDocument("application/pdf")) { uri ->
         if (uri != null) scope.launch {
             pdfStatus = try {
                 withContext(Dispatchers.IO) {
-                    val bytes = buildMetricsPdfBytes(
+                    val report = buildLedgerMetricsPdfReport(
                         periodLabel = periodLabel,
                         reportingCurrency = reportingCurrency,
-                        accounts = accounts,
-                        entries = periodEntries,
-                        balances = balances,
-                        categories = categories,
+                        snapshots = metrics.byCurrency,
                         exchangeRates = exchangeRates,
                     )
+                    val bytes = LedgerMetricsPdf.render(report)
                     requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
                 }
                 "PDF report saved."
@@ -138,75 +148,234 @@ fun MetricsScreen(
         }
     }
 
+    val colors = LocalLedgerColors.current
+    var showRefineDialog by remember { mutableStateOf(false) }
+    var showCurrencyMenu by remember { mutableStateOf(false) }
+    val shortRangeFmt = remember { DateTimeFormatter.ofPattern("d MMM yyyy") }
+    val rangeCaption = when (period) {
+        MetricsPeriod.MONTH -> "${selectedMonth.atDay(1).format(shortRangeFmt)} – ${selectedMonth.atEndOfMonth().format(shortRangeFmt)}"
+        MetricsPeriod.YEAR -> "1 Jan $selectedYear – 31 Dec $selectedYear"
+        MetricsPeriod.CUSTOM -> "${customStart.format(shortRangeFmt)} – ${customEnd.format(shortRangeFmt)}"
+    }
+
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        MetricsPeriodRow(selected = period, onSelect = { period = it })
-        if (period != MetricsPeriod.ALL_TIME) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = {
-                    if (period == MetricsPeriod.MONTH) selectedMonthStr = selectedMonth.minusMonths(1).toString()
-                    else selectedYear -= 1
-                }) { Text("Previous") }
-                Text(
-                    periodLabel,
-                    color = LocalLedgerColors.current.textPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                val canForward = if (period == MetricsPeriod.MONTH) selectedMonth < YearMonth.now() else selectedYear < YearMonth.now().year
-                TextButton(enabled = canForward, onClick = {
-                    if (period == MetricsPeriod.MONTH) selectedMonthStr = selectedMonth.plusMonths(1).toString()
-                    else selectedYear += 1
-                }) { Text("Next") }
+        Text("See how your money moves", color = colors.textSecondary, fontSize = 14.sp)
+        // Compact glass control container (matching iOS IMG_1714)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = colors.surface,
+            border = BorderStroke(0.75.dp, colors.divider),
+        ) {
+            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        MetricsPeriodRow(selected = period, onSelect = { next ->
+                            if (next == MetricsPeriod.CUSTOM && !hasProAccess) {
+                                onRequestPro(ProFeature.HISTORICAL_METRICS)
+                            } else {
+                                period = next
+                            }
+                        })
+                    }
+                    Box {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.surfaceElevated,
+                            border = BorderStroke(0.75.dp, colors.divider),
+                            modifier = Modifier.clickable { showCurrencyMenu = true },
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    if (reportingCurrency == "ALL") "All" else reportingCurrency,
+                                    color = colors.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        DropdownMenu(expanded = showCurrencyMenu, onDismissRequest = { showCurrencyMenu = false }, containerColor = colors.surface) {
+                            listOf("ALL" to "All currencies", "USD" to "USD", "EUR" to "EUR", "LBP" to "LBP").forEach { (code, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label, color = if (reportingCurrency == code) colors.accent else colors.textPrimary) },
+                                    onClick = { reportingCurrency = code; showCurrencyMenu = false },
+                                )
+                            }
+                        }
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceElevated.copy(alpha = 0.7f),
+                    border = BorderStroke(0.75.dp, colors.divider),
+                    modifier = Modifier.fillMaxWidth().clickable { showRefineDialog = true },
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(LedgerIcons.Sliders, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(16.dp))
+                            Text("Refine", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                "${if (breakdown == MetricsBreakdown.CATEGORY) "Category" else "Account"} · ${if (adjustments) "With adjustments" else "All categories"}",
+                                color = colors.textSecondary,
+                                fontSize = 12.sp,
+                            )
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
             }
         }
-        MetricsReportingCurrencyRow(
-            selected = reportingCurrency,
-            onSelect = { reportingCurrency = it },
-        )
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Include balance adjustments", Modifier.weight(1f), color = LocalLedgerColors.current.textPrimary)
-            Switch(checked = adjustments, onCheckedChange = {
-                adjustments = it
-                preferences.edit().putBoolean("metrics_adjustments", it).apply()
+        if (period == MetricsPeriod.CUSTOM) {
+            LedgerDatePickerRow(label = "Start date", date = customStart, onDateSelected = { picked ->
+                customStartStr = picked.toString()
+                if (picked.isAfter(customEnd)) customEndStr = picked.toString()
             })
+            LedgerDatePickerRow(label = "End date", date = customEnd, onDateSelected = { picked ->
+                customEndStr = picked.toString()
+                if (picked.isBefore(customStart)) customStartStr = picked.toString()
+            })
+        } else {
+            val canForward = if (period == MetricsPeriod.MONTH) selectedMonth < YearMonth.now() else selectedYear < YearMonth.now().year
+            LedgerMonthPillSwitcher(
+                label = if (period == MetricsPeriod.MONTH) selectedMonth.format(DateTimeFormatter.ofPattern("MMM yyyy")) else selectedYear.toString(),
+                canPrevious = true,
+                canNext = canForward,
+                onPrevious = {
+                    if (period == MetricsPeriod.MONTH) {
+                        val prev = selectedMonth.minusMonths(1)
+                        if (!hasProAccess && !PocketLedgerTierPolicy.canViewHistoricalPeriod(prev.atDay(1), false)) {
+                            onRequestPro(ProFeature.HISTORICAL_METRICS)
+                        } else {
+                            selectedMonthStr = prev.toString()
+                        }
+                    } else {
+                        val prevYear = selectedYear - 1
+                        if (!hasProAccess && !PocketLedgerTierPolicy.canViewHistoricalPeriod(LocalDate.of(prevYear, 1, 1), true)) {
+                            onRequestPro(ProFeature.HISTORICAL_METRICS)
+                        } else {
+                            selectedYear = prevYear
+                        }
+                    }
+                },
+                onNext = {
+                    if (period == MetricsPeriod.MONTH) selectedMonthStr = selectedMonth.plusMonths(1).toString()
+                    else selectedYear += 1
+                },
+            )
+            Text(
+                rangeCaption,
+                color = colors.textSecondary,
+                fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
         }
         MetricsCashFlowCard(
-            entries = periodEntries,
-            accountsById = accountsById,
+            snapshots = metrics.byCurrency,
             balancesHidden = balancesHidden,
             reportingCurrency = reportingCurrency,
             exchangeRates = exchangeRates,
         )
-        MetricsActivityMixCard(entries = periodEntries)
-        MetricsBreakdownToggleRow(selected = breakdown, onSelect = { breakdown = it })
         if (breakdown == MetricsBreakdown.CATEGORY) {
             SpendingByCategoryCard(
-                entries = periodEntries,
-                accountsById = accountsById,
-                categories = categories,
+                snapshots = metrics.byCurrency,
                 balancesHidden = balancesHidden,
             )
         } else {
             SpendingByAccountCard(
-                entries = periodEntries,
-                accountsById = accountsById,
+                snapshots = metrics.byCurrency,
                 balancesHidden = balancesHidden,
             )
         }
-        AccountDistributionCard(
-            accounts = accounts,
-            balances = balances,
-            balancesHidden = balancesHidden,
-        )
+        MetricsActivityMixCard(activityCounts = metrics.activity.activityCounts)
+        if (hasProAccess) {
+            AccountDistributionCard(
+                accounts = accounts,
+                balances = balances,
+                balancesHidden = balancesHidden,
+            )
+        } else {
+            LedgerCard {
+                Text("Net worth & account distribution", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Upgrade to Pocket Ledger Pro to explore your net worth distribution and export PDF reports.",
+                    color = colors.textSecondary,
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = { onRequestPro(ProFeature.NET_WORTH) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Explore Pro")
+                }
+            }
+        }
         OutlinedButton(
-            onClick = { exportPdf.launch("PocketLedger-Metrics.pdf") },
+            onClick = {
+                if (hasProAccess) exportPdf.launch("PocketLedger-Metrics.pdf")
+                else onRequestPro(ProFeature.PDF_REPORTS)
+            },
             modifier = Modifier.fillMaxWidth(),
+            shape = CircleShape,
         ) {
-            Text("Export PDF report")
+            Text(if (hasProAccess) "Export PDF" else "Export PDF (Pro)", color = colors.accent)
         }
         if (pdfStatus.isNotEmpty()) {
-            Text(pdfStatus, color = LocalLedgerColors.current.textSecondary, fontSize = 12.sp)
+            Text(pdfStatus, color = colors.textSecondary, fontSize = 12.sp)
         }
     }
+    if (showRefineDialog) {
+        AlertDialog(
+            onDismissRequest = { showRefineDialog = false },
+            containerColor = colors.surface,
+            title = { Text("Refine metrics", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text("Group spending by", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    MetricsBreakdownToggleRow(selected = breakdown, onSelect = { breakdown = it })
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Include balance adjustments", Modifier.weight(1f), color = colors.textPrimary, fontSize = 14.sp)
+                        Switch(checked = adjustments, onCheckedChange = {
+                            adjustments = it
+                            preferences.edit().putBoolean("metrics_adjustments", it).apply()
+                        })
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showRefineDialog = false }) { Text("Done", color = colors.accent) } },
+        )
+    }
+}
+
+internal fun metricsPeriodBounds(
+    period: MetricsPeriod,
+    selectedMonth: YearMonth,
+    selectedYear: Int,
+    customStart: LocalDate = LocalDate.now().withDayOfMonth(1),
+    customEnd: LocalDate = LocalDate.now(),
+    zone: ZoneId = ZoneId.systemDefault(),
+): Pair<Double, Double> {
+    val (start, endExclusive) = when (period) {
+        MetricsPeriod.MONTH -> selectedMonth.atDay(1) to selectedMonth.plusMonths(1).atDay(1)
+        MetricsPeriod.YEAR -> YearMonth.of(selectedYear, 1).atDay(1) to YearMonth.of(selectedYear + 1, 1).atDay(1)
+        MetricsPeriod.CUSTOM -> {
+            val s = minOf(customStart, customEnd)
+            val e = maxOf(customStart, customEnd)
+            s to e.plusDays(1)
+        }
+    }
+    return start.atStartOfDay(zone).toInstant().toEpochMilli().toDouble() to
+        (endExclusive.atStartOfDay(zone).toInstant().toEpochMilli() - 1L).toDouble()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -277,43 +446,59 @@ private fun MetricsPeriodRow(
 }
 
 @Composable
-private fun MetricsActivityMixCard(entries: List<LedgerEntry>) {
+private fun MetricsActivityMixCard(activityCounts: List<SnapshotCount>) {
     val colors = LocalLedgerColors.current
-    val expenses = remember(entries) { entries.count { !it.isTransfer && it.isExpense } }
-    val income = remember(entries) { entries.count { !it.isTransfer && !it.isExpense } }
-    val transfers = remember(entries) { entries.filter { it.isTransfer }.map { it.transactionId ?: it.id }.distinct().size }
+    val counts = remember(activityCounts) { activityCounts.associate { it.key to it.count } }
     LedgerCard {
-        Text("Activity mix", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(8.dp))
+        Text("Activity mix", color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            MetricsValueColumn("Expenses", expenses.toString(), colors.expense)
-            MetricsValueColumn("Income", income.toString(), colors.income, Alignment.CenterHorizontally)
-            MetricsValueColumn("Transfers", transfers.toString(), colors.accent, Alignment.End)
+            ActivityMixColumn("Expenses", (counts["expense"] ?: 0L).toString(), colors.accent)
+            ActivityMixColumn("Income", (counts["income"] ?: 0L).toString(), colors.income)
+            ActivityMixColumn("Transfers", (counts["transfer"] ?: 0L).toString(), colors.positive)
         }
     }
 }
 
 @Composable
+private fun ActivityMixColumn(
+    label: String,
+    value: String,
+    dotColor: androidx.compose.ui.graphics.Color,
+) {
+    val colors = LocalLedgerColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(Modifier.size(8.dp).background(dotColor, CircleShape))
+        Text(value, color = colors.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text(label, color = colors.textSecondary, fontSize = 12.sp)
+    }
+}
+
+@Composable
 private fun MetricsCashFlowCard(
-    entries: List<LedgerEntry>,
-    accountsById: Map<String, LedgerAccount>,
+    snapshots: Map<String, MetricsSnapshotResult>,
     balancesHidden: Boolean,
     reportingCurrency: String = "ALL",
     exchangeRates: List<LedgerExchangeRateEntity> = emptyList(),
 ) {
     val colors = LocalLedgerColors.current
-    val flows = remember(entries, accountsById) {
-        val movements = entries.mapNotNull { entry ->
-            val account = accountsById[entry.accountId] ?: return@mapNotNull null
-            CashFlowMovement(
-                currency = account.currency,
-                minorUnits = entry.amountMinor,
-                isOutflow = entry.isExpense,
-                isTransfer = entry.isTransfer,
-                includeInTotals = account.includeInTotals && !account.isArchived,
-            )
+    val flows = remember(snapshots) {
+        snapshots.map { (currency, snapshot) ->
+            MetricsFlow(currency, snapshot.incomeMinorUnits, metricsSpendingForCurrency(snapshot, currency))
+        }.filter { it.incomeMinorUnits != 0L || it.expensesMinorUnits != 0L }
+    }
+    val convertedFlows = remember(flows, reportingCurrency, exchangeRates) {
+        flows.mapNotNull { flow ->
+            val income = convertForReporting(flow.incomeMinorUnits, flow.currency, reportingCurrency, exchangeRates)
+            val expenses = convertForReporting(flow.expensesMinorUnits, flow.currency, reportingCurrency, exchangeRates)
+            if (income == null || expenses == null) null else MetricsFlow(reportingCurrency, income, expenses)
         }
-        LedgerSummary.cashFlowByCurrency(movements)
+    }
+    val missingCurrencies = remember(flows, reportingCurrency, exchangeRates) {
+        flows.filter { flow ->
+            convertForReporting(flow.incomeMinorUnits, flow.currency, reportingCurrency, exchangeRates) == null ||
+                convertForReporting(flow.expensesMinorUnits, flow.currency, reportingCurrency, exchangeRates) == null
+        }.map { it.currency }
     }
 
     LedgerCard {
@@ -330,45 +515,30 @@ private fun MetricsCashFlowCard(
             return@LedgerCard
         }
         if (reportingCurrency != "ALL") {
-            var totalIncome = 0L
-            var totalExpense = 0L
-            val missing = mutableListOf<String>()
-            flows.forEach { (cur, flow) ->
-                if (flow == null) return@forEach
-                val inc = convertForReporting(flow.incomeMinorUnits, cur, reportingCurrency, exchangeRates)
-                val exp = convertForReporting(flow.expenseMinorUnits, cur, reportingCurrency, exchangeRates)
-                if (inc == null || exp == null) {
-                    missing.add(cur)
-                } else {
-                    totalIncome += inc
-                    totalExpense += exp
-                }
-            }
+            val totalIncome = convertedFlows.sumOf { it.incomeMinorUnits }
+            val totalExpense = convertedFlows.sumOf { it.expensesMinorUnits }
             val net = totalIncome - totalExpense
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 MetricsValueColumn("Income", formatCurrencyAmount(totalIncome, reportingCurrency, balancesHidden), colors.income)
                 MetricsValueColumn("Expenses", formatCurrencyAmount(totalExpense, reportingCurrency, balancesHidden), colors.expense, Alignment.CenterHorizontally)
                 MetricsValueColumn("Net", formatCurrencyAmount(net, reportingCurrency, balancesHidden), if (net >= 0L) colors.positive else colors.expense, Alignment.End)
             }
-            if (missing.isNotEmpty()) {
+            if (missingCurrencies.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
-                Text("Missing exchange rate for: ${missing.joinToString(", ")}", color = colors.warning, fontSize = 11.sp)
+                Text("Missing exchange rate for: ${missingCurrencies.joinToString(", ")}", color = colors.warning, fontSize = 11.sp)
             }
             return@LedgerCard
         }
-        flows.entries.forEachIndexed { index, (currency, flow) ->
+        flows.forEachIndexed { index, flow ->
             if (index > 0) HorizontalDivider(color = colors.divider)
             Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(currency, color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                if (flow == null) {
-                    Text("Unavailable", color = colors.textSecondary, fontSize = 14.sp)
-                } else {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        MetricsValueColumn("Income", formatCurrencyAmount(flow.incomeMinorUnits, currency, balancesHidden), colors.income)
-                        MetricsValueColumn("Expenses", formatCurrencyAmount(flow.expenseMinorUnits, currency, balancesHidden), colors.expense, Alignment.CenterHorizontally)
-                        val netColor = if (flow.netMinorUnits >= 0L) colors.positive else colors.expense
-                        MetricsValueColumn("Net", formatCurrencyAmount(flow.netMinorUnits, currency, balancesHidden), netColor, Alignment.End)
-                    }
+                Text(flow.currency, color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    MetricsValueColumn("Income", formatCurrencyAmount(flow.incomeMinorUnits, flow.currency, balancesHidden), colors.income)
+                    MetricsValueColumn("Expenses", formatCurrencyAmount(flow.expensesMinorUnits, flow.currency, balancesHidden), colors.expense, Alignment.CenterHorizontally)
+                    val net = flow.incomeMinorUnits - flow.expensesMinorUnits
+                    val netColor = if (net >= 0L) colors.positive else colors.expense
+                    MetricsValueColumn("Net", formatCurrencyAmount(net, flow.currency, balancesHidden), netColor, Alignment.End)
                 }
             }
         }
@@ -393,22 +563,14 @@ private fun convertForReporting(
 
 @Composable
 private fun SpendingByAccountCard(
-    entries: List<LedgerEntry>,
-    accountsById: Map<String, LedgerAccount>,
+    snapshots: Map<String, MetricsSnapshotResult>,
     balancesHidden: Boolean,
 ) {
     val colors = LocalLedgerColors.current
-    val grouped = remember(entries, accountsById) {
-        val byCurrency = linkedMapOf<String, MutableMap<String, Long>>()
-        entries.filter { !it.isTransfer && it.isExpense }.forEach { entry ->
-            val acc = accountsById[entry.accountId] ?: return@forEach
-            if (acc.isArchived || !acc.includeInTotals) return@forEach
-            val bucket = byCurrency.getOrPut(acc.currency) { linkedMapOf() }
-            bucket[acc.name] = (bucket[acc.name] ?: 0L) + entry.amountMinor
-        }
-        byCurrency.mapValues { (_, map) ->
-            map.entries.map { CategorySpendItem(it.key, it.value) }.sortedByDescending { it.totalMinor }
-        }
+    val grouped = remember(snapshots) {
+        snapshots.mapValues { (_, snapshot) ->
+            snapshot.accountSnapshots.map { CategorySpendItem(it.title, it.amountMinorUnits) }
+        }.filterValues { it.isNotEmpty() }
     }
     LedgerCard {
         Text("Spending by account", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -434,86 +596,21 @@ private fun SpendingByAccountCard(
     }
 }
 
-private fun buildMetricsPdfBytes(
-    periodLabel: String,
-    reportingCurrency: String,
-    accounts: List<LedgerAccount>,
-    entries: List<LedgerEntry>,
-    balances: Map<String, Long>,
-    categories: Map<String, CategoryNode>,
-    exchangeRates: List<LedgerExchangeRateEntity>,
-): ByteArray {
-    val doc = PdfDocument()
-    val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
-    val page = doc.startPage(pageInfo)
-    val canvas = page.canvas
-    val titlePaint = Paint().apply { textSize = 18f; isFakeBoldText = true; isAntiAlias = true }
-    val headingPaint = Paint().apply { textSize = 13f; isFakeBoldText = true; isAntiAlias = true }
-    val bodyPaint = Paint().apply { textSize = 11f; isAntiAlias = true }
-    var y = 48f
-    canvas.drawText("Pocket Ledger — Metrics Report", 40f, y, titlePaint)
-    y += 22f
-    canvas.drawText("Period: $periodLabel  |  Currency: $reportingCurrency", 40f, y, bodyPaint)
-    y += 28f
-
-    val accountsById = accounts.associateBy { it.id }
-    val movements = entries.mapNotNull { entry ->
-        val acc = accountsById[entry.accountId] ?: return@mapNotNull null
-        CashFlowMovement(acc.currency, entry.amountMinor, entry.isExpense, entry.isTransfer, acc.includeInTotals && !acc.isArchived)
-    }
-    val flows = LedgerSummary.cashFlowByCurrency(movements)
-    canvas.drawText("Cash Flow", 40f, y, headingPaint)
-    y += 18f
-    if (flows.isEmpty()) {
-        canvas.drawText("No activity in this period.", 48f, y, bodyPaint)
-        y += 16f
-    } else {
-        flows.forEach { (cur, flow) ->
-            if (flow != null && y < 780f) {
-                val inc = formatCurrencyAmount(flow.incomeMinorUnits, cur)
-                val exp = formatCurrencyAmount(flow.expenseMinorUnits, cur)
-                val net = formatCurrencyAmount(flow.netMinorUnits, cur)
-                canvas.drawText("$cur: Income $inc  |  Expenses $exp  |  Net $net", 48f, y, bodyPaint)
-                y += 16f
-            }
-        }
-    }
-    y += 14f
-    canvas.drawText("Account Balances", 40f, y, headingPaint)
-    y += 18f
-    accounts.filter { !it.isArchived }.forEach { acc ->
-        if (y < 790f) {
-            val bal = formatCurrencyAmount(balances[acc.id] ?: acc.openingMinor, acc.currency)
-            canvas.drawText("${acc.name} (${acc.currency}): $bal", 48f, y, bodyPaint)
-            y += 15f
-        }
-    }
-    doc.finishPage(page)
-    val out = ByteArrayOutputStream()
-    doc.writeTo(out)
-    doc.close()
-    return out.toByteArray()
-}
-
 @Composable
 private fun SpendingByCategoryCard(
-    entries: List<LedgerEntry>,
-    accountsById: Map<String, LedgerAccount>,
-    categories: Map<String, CategoryNode>,
+    snapshots: Map<String, MetricsSnapshotResult>,
     balancesHidden: Boolean,
 ) {
     val colors = LocalLedgerColors.current
-    val grouped = remember(entries, accountsById, categories) {
-        computeCategorySpending(entries, accountsById, categories)
+    val grouped = remember(snapshots) {
+        snapshots.mapValues { (_, snapshot) ->
+            snapshot.categorySnapshots.map { CategorySpendItem(it.title, it.amountMinorUnits) }
+        }.filterValues { it.isNotEmpty() }
     }
 
     LedgerCard {
         Text("Spending by category", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(8.dp))
-        if (grouped == null) {
-            Text("Category spending exceeds the supported range.", color = colors.expense)
-            return@LedgerCard
-        }
         if (grouped.isEmpty()) {
             Text("No categorized expenses in this period.", color = colors.textSecondary, fontSize = 13.sp)
             return@LedgerCard
@@ -544,15 +641,21 @@ private fun CategorySpendBarRow(
 ) {
     val colors = LocalLedgerColors.current
     val percent = (share * 100f).roundToInt()
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(label, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Text("$amountText · $percent%", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(LedgerIcons.Tag, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(16.dp))
+            Text(label, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            TabularAmountText(amountText, colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text("$percent%", color = colors.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         }
         LinearProgressIndicator(
             progress = { share },
-            modifier = Modifier.fillMaxWidth().height(6.dp),
-            color = colors.expense,
+            modifier = Modifier.fillMaxWidth().height(4.dp),
+            color = colors.accent,
             trackColor = colors.surfaceElevated,
         )
     }
@@ -650,29 +753,6 @@ private fun MetricsValueColumn(
     Column(horizontalAlignment = alignment) {
         Text(label, color = LocalLedgerColors.current.textSecondary, fontSize = 11.sp)
         Text(value, color = valueColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-private fun computeCategorySpending(
-    entries: List<LedgerEntry>,
-    accountsById: Map<String, LedgerAccount>,
-    categories: Map<String, CategoryNode>,
-): Map<String, List<CategorySpendItem>>? {
-    val byCurrency = LinkedHashMap<String, MutableMap<String, Long>>()
-    for (entry in entries) {
-        if (!entry.isExpense || entry.isTransfer || entry.amountMinor <= 0L) continue
-        val account = accountsById[entry.accountId] ?: continue
-        if (account.isArchived || !account.includeInTotals) continue
-        val categoryName = LedgerCategories.path(entry.categoryId, categories)
-        val map = byCurrency.getOrPut(account.currency) { LinkedHashMap() }
-        val previous = map[categoryName] ?: 0L
-        if (previous > Long.MAX_VALUE - entry.amountMinor) return null
-        map[categoryName] = previous + entry.amountMinor
-    }
-    return byCurrency.mapValues { (_, totals) ->
-        totals.entries
-            .map { CategorySpendItem(it.key, it.value) }
-            .sortedByDescending { it.totalMinor }
     }
 }
 

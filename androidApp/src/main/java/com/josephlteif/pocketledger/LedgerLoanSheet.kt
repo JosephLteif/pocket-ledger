@@ -68,7 +68,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.josephlteif.pocketledger.shared.LedgerMoney
 import java.text.DecimalFormatSymbols
 import java.time.LocalDate
 import kotlin.math.abs
@@ -101,7 +100,7 @@ fun LoanEditorSheet(
     onSaveLoan: (LoanSaveRequest) -> Unit,
 ) {
     val colors = LocalLedgerColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberExpandedSheetState()
     val isEdit = existing != null
     val eligibleAccounts = remember(accounts) { accounts.filter { it.isCashOrBank() } }
 
@@ -326,7 +325,7 @@ fun ManageLoanPeopleSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberExpandedSheetState(),
         containerColor = colors.background,
     ) {
         Column(
@@ -587,7 +586,7 @@ fun LoanPaymentSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberExpandedSheetState(),
         containerColor = colors.background,
     ) {
         Column(
@@ -709,7 +708,7 @@ fun LoanPersonSettlementSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberExpandedSheetState(),
         containerColor = colors.background,
     ) {
         Column(
@@ -1072,7 +1071,7 @@ private fun LoanAmountCurrencyCard(
 
 private fun parseLoanAmount(amount: String, currency: String, separator: Char): Long? {
     if (amount.isBlank()) return null
-    return LedgerMoney.parseMinorUnits(amount.replace(separator, '.'), currency)
+    return parseLocalizedMinor(amount, currency, separator)
 }
 
 private fun validateLoanAmount(amount: String, currency: String, minor: Long?): String? = when {

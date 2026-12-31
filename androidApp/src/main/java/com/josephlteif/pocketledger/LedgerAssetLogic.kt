@@ -113,7 +113,7 @@ private fun LedgerMetalPriceEntity.asAssetPrice() = LedgerMetalPrice(
     metal = metal,
     mode = mode,
     manualPricePerGram = manualPricePerGram,
-    automaticEnabled = mode == "automatic" && autoConsent,
+    automaticEnabled = autoConsent,
 )
 
 private fun LedgerInvestmentEntryEntity.asAssetEntry() = LedgerInvestmentEntry(
@@ -138,7 +138,7 @@ private fun LedgerSnapshot.asAssetSnapshot() = LedgerAssetSnapshot(
     metalPurchases = metalPurchases.map(LedgerMetalPurchaseEntity::asAssetLot),
     metalSales = metalSales.map(LedgerMetalSaleEntity::asAssetSale),
     metalPrices = metalPrices.map(LedgerMetalPriceEntity::asAssetPrice),
-    metalQuotes = emptyList<LedgerMetalQuote>(),
+    metalQuotes = metalQuotes.map { LedgerMetalQuote(it.metal, it.usdPricePerTroyOunce) },
     exchangeRates = exchangeRates.map { ExchangeRateSpec(it.baseCurrency, it.quoteCurrency, it.rateText) },
     investmentEntries = investmentEntries.map(LedgerInvestmentEntryEntity::asAssetEntry),
 )

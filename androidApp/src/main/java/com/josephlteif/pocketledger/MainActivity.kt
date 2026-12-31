@@ -27,14 +27,33 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import com.josephlteif.pocketledger.shared.CalendarDate
+import com.josephlteif.pocketledger.shared.CategoryNode
+import com.josephlteif.pocketledger.shared.ExchangeRateSpec
 import com.josephlteif.pocketledger.shared.LedgerBalances
 import com.josephlteif.pocketledger.shared.LedgerCategories
-import com.josephlteif.pocketledger.shared.LedgerSchedules
+import com.josephlteif.pocketledger.shared.LedgerStoreReducers
+import com.josephlteif.pocketledger.shared.LedgerValidation
+import com.josephlteif.pocketledger.shared.MonthlyRecurrenceRule
 import com.josephlteif.pocketledger.shared.RecurrenceFrequency
+import com.josephlteif.pocketledger.shared.TransactionValidationError
 import com.josephlteif.pocketledger.shared.TransferLeg
+import com.josephlteif.pocketledger.shared.ValidationAccount
+import com.josephlteif.pocketledger.shared.ValidationAccountType
+import com.josephlteif.pocketledger.shared.ValidationCategory
+import com.josephlteif.pocketledger.shared.ValidationLedgerSnapshot
+import com.josephlteif.pocketledger.shared.ValidationLoan
+import com.josephlteif.pocketledger.shared.ValidationLoanDirection
+import com.josephlteif.pocketledger.shared.ValidationLoanContact
+import com.josephlteif.pocketledger.shared.ValidationLoanPayment
+import com.josephlteif.pocketledger.shared.ValidationMoney
+import com.josephlteif.pocketledger.shared.ValidationMovement
+import com.josephlteif.pocketledger.shared.ValidationTransaction
+import com.josephlteif.pocketledger.shared.ValidationTransactionKind
 import java.math.BigDecimal
 import com.josephlteif.pocketledger.shared.LedgerConversion
 import com.josephlteif.pocketledger.shared.LedgerLoans
@@ -82,20 +101,204 @@ fun physicalAssetValuationMinor(account: LedgerAccount, recordedMinor: Long): Lo
     ) ?: recordedMinor
 }
 
-enum class EditorMode { ACCOUNT, EDIT_ACCOUNT, PHYSICAL_ASSET, LOAN, EXPENSE, INCOME, TRANSFER, EDIT_ENTRY }
+enum class EditorMode { ACCOUNT, EDIT_ACCOUNT, PHYSICAL_ASSET, INVESTMENT_PURCHASE, LOAN, EXPENSE, INCOME, TRANSFER, EDIT_ENTRY }
 
 data class Editor(
     val mode: EditorMode = EditorMode.ACCOUNT,
     val account: LedgerAccount? = null,
     val entry: LedgerEntry? = null,
     val loan: LedgerLoanEntity? = null,
+    val draftAmount: String = "",
 )
 
-internal fun openLedgerDatabase(context: Context) = Room.databaseBuilder(context, LedgerDatabase::class.java, "ledger.db")
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+internal fun LedgerAccount.toValidationAccount() = ValidationAccount(
+    id = id,
+    name = name,
+    type = when (type) {
+        "bankAccount" -> ValidationAccountType.BANK_ACCOUNT
+        "loan" -> ValidationAccountType.LOAN
+        "physicalAsset" -> ValidationAccountType.PHYSICAL_ASSET
+        "investment" -> ValidationAccountType.INVESTMENT
+        else -> ValidationAccountType.CASH
+    },
+    currency = currency,
+    openingBalance = ValidationMoney(currency, openingMinor),
+    includeInTotals = includeInTotals,
+    isArchived = isArchived,
+)
+
+internal fun LedgerCategoryEntity.toValidationCategory() = ValidationCategory(id, name, parentId, isArchived)
+
+internal fun LedgerCategoryEntity.toCategoryNode() = CategoryNode(id, name, parentId, includeInTotals, isArchived)
+
+internal fun LedgerLoanEntity.toValidationLoan(payments: List<LedgerLoanPaymentEntity>) = ValidationLoan(
+    id = id,
+    counterparty = personName,
+    counterpartyContactId = contactId,
+    direction = if (isLent) ValidationLoanDirection.LENT else ValidationLoanDirection.BORROWED,
+    currency = currency,
+    startingAmount = ValidationMoney(currency, principalMinor),
+    startedAtEpochSeconds = startedAt / 1000.0,
+    settlementAccountId = fundingAccountId,
+    fundingTransactionId = fundingTransactionId,
+    legacyAccountId = legacyAccountId,
+    payments = payments.filter { it.loanId == id }.map { payment ->
+        ValidationLoanPayment(
+            id = payment.id,
+            dateEpochSeconds = payment.date / 1000.0,
+            amount = ValidationMoney(currency, payment.amountMinor),
+            transactionId = payment.transactionId,
+            settlementId = payment.settlementId,
+        )
+    },
+)
+
+internal fun List<LedgerEntry>.toValidationTransaction(
+    accounts: List<LedgerAccount>,
+    rates: List<LedgerExchangeRateEntity>,
+    attachmentIds: List<String> = emptyList(),
+): ValidationTransaction? {
+    val first = firstOrNull() ?: return null
+    val accountsById = accounts.associateBy { it.id }
+    val outflows = filter { it.isExpense }.map { it.toValidationMovement(accountsById) }
+    val inflows = filterNot { it.isExpense }.map { it.toValidationMovement(accountsById) }
+    val kind = when {
+        first.isTransfer -> ValidationTransactionKind.TRANSFER
+        first.isExpense -> ValidationTransactionKind.EXPENSE
+        else -> ValidationTransactionKind.INCOME
+    }
+    val currencies = (outflows + inflows).map { it.money.currency }.toSet()
+    val exchangeRate = if (currencies.size > 1) {
+        findValidationExchangeRate(outflows.firstOrNull()?.money?.currency, inflows.firstOrNull()?.money?.currency, rates)
+    } else null
+    return ValidationTransaction(
+        id = first.transactionId ?: first.id,
+        dateEpochSeconds = first.createdAt / 1000.0,
+        kind = kind,
+        categoryId = first.categoryId,
+        outflows = outflows,
+        inflows = inflows,
+        exchangeRate = exchangeRate,
+        attachmentIds = attachmentIds,
+        loanId = first.loanId,
+    )
+}
+
+private fun LedgerEntry.toValidationMovement(accountsById: Map<String, LedgerAccount>) = ValidationMovement(
+    accountId = accountId,
+    money = ValidationMoney(accountsById[accountId]?.currency.orEmpty(), amountMinor),
+    categoryId = categoryId,
+)
+
+private fun findValidationExchangeRate(
+    baseCurrency: String?,
+    quoteCurrency: String?,
+    rates: List<LedgerExchangeRateEntity>,
+): ExchangeRateSpec? {
+    if (baseCurrency == null || quoteCurrency == null) return null
+    return rates.firstOrNull {
+        LedgerStoreReducers.isSameExchangeRatePair(baseCurrency, quoteCurrency, it.baseCurrency, it.quoteCurrency)
+    }?.let { ExchangeRateSpec(it.baseCurrency, it.quoteCurrency, it.rateText) }
+}
+
+internal fun LedgerSnapshot.toValidationLedgerSnapshot(): ValidationLedgerSnapshot = ValidationLedgerSnapshot(
+    accounts = accounts.map(LedgerAccount::toValidationAccount),
+    categories = categories.map(LedgerCategoryEntity::toValidationCategory),
+    transactions = entries.groupBy { it.transactionId ?: it.id }.values.mapNotNull {
+        it.toValidationTransaction(accounts, exchangeRates)
+    },
+    loans = loans.map { it.toValidationLoan(loanPayments) },
+    loanContacts = loanContacts.map { ValidationLoanContact(it.id, it.name) },
+    managedLegacyLoanAccountIds = loans.mapNotNull { it.legacyAccountId },
+    exchangeRates = exchangeRates.map { ExchangeRateSpec(it.baseCurrency, it.quoteCurrency, it.rateText) },
+    attachmentIds = receipts.map { it.id },
+)
+
+internal fun changedTransactionValidationError(
+    previous: LedgerSnapshot,
+    next: LedgerSnapshot,
+): TransactionValidationError? {
+    val oldById = previous.entries.associateBy { it.id }
+    val changedIds = next.entries.filter { oldById[it.id] != it }.map { it.transactionId ?: it.id }.toSet()
+    val validationSnapshot = next.toValidationLedgerSnapshot()
+    for (transactionId in changedIds) {
+        val entries = next.entries.filter { (it.transactionId ?: it.id) == transactionId }
+        if (entries.any { it.loanId != null || it.savingsGoalId != null || it.assetTradeId != null }) continue
+        val entryIds = entries.map { it.id }.toSet()
+        val attachmentIds = next.receipts.filter { it.entryId in entryIds }.map { it.id }
+        val transaction = entries.toValidationTransaction(next.accounts, next.exchangeRates, attachmentIds) ?: continue
+        val allowArchivedReferences = entries.all { oldById.containsKey(it.id) }
+        LedgerValidation.validateTransaction(
+            transaction,
+            validationSnapshot,
+            allowArchivedReferences = allowArchivedReferences,
+            requireDistinctTransferAccounts = transaction.kind == ValidationTransactionKind.TRANSFER,
+        )?.let { return it }
+    }
+    return null
+}
+
+internal fun LedgerSnapshot.canDeleteAccount(accountId: String, confirmRelatedHistoryDeletion: Boolean): Boolean =
+    LedgerStoreReducers.canDeleteAccount(
+        accountExists = accounts.any { it.id == accountId },
+        transactionCount = entries.count { it.accountId == accountId }.toLong(),
+        scheduleCount = schedules.count { it.accountId == accountId || it.movementsJson.extraMovements().any { leg -> leg.accountId == accountId } }.toLong(),
+        loanCount = loans.count { it.fundingAccountId == accountId || it.legacyAccountId == accountId }.toLong(),
+        confirmRelatedHistoryDeletion = confirmRelatedHistoryDeletion,
+    )
+
+internal fun LedgerScheduleEntity.nextOccurrence(): CalendarDate? = LedgerStoreReducers.nextScheduleOccurrence(
+    after = CalendarDate(nextYear, nextMonth, nextDay),
+    frequency = RecurrenceFrequency.entries.firstOrNull { it.name == frequency } ?: RecurrenceFrequency.MONTHLY,
+    monthlyDay = monthlyDay ?: nextDay,
+    monthlyRule = if (monthlyRule == "lastDayOfMonth") MonthlyRecurrenceRule.LAST_DAY_OF_MONTH
+    else MonthlyRecurrenceRule.DAY_OF_MONTH,
+)
+
+internal fun LedgerScheduleEntity.isOccurrenceDue(nowEpochSeconds: Double): Boolean = try {
+    LedgerStoreReducers.isScheduleOccurrenceDue(
+        isEnabled,
+        nextRunInstant().epochSecond.toDouble(),
+        nowEpochSeconds,
+    )
+} catch (_: Exception) {
+    false
+}
+
+private const val RECOVERY_DATABASE = "ledger-recovery.db"
+
+private suspend fun LedgerDatabase.readLedger(): LedgerSnapshot {
+    val dao = ledger()
+    return LedgerSnapshot(
+        accounts = dao.accounts(),
+        entries = dao.entries(),
+        categories = dao.categories(),
+        budgets = dao.budgets(),
+        loans = dao.loans(),
+        loanPayments = dao.loanPayments(),
+        exchangeRates = dao.exchangeRates(),
+        savingsGoals = dao.savingsGoals(),
+        schedules = dao.schedules(),
+        templates = dao.templates(),
+        loanContacts = dao.loanContacts(),
+        receipts = dao.receipts(),
+        archive = dao.archive(),
+        budgetLimits = dao.budgetLimits(),
+        budgetHistory = dao.budgetHistory(),
+        metalPurchases = dao.metalPurchases(),
+        metalSales = dao.metalSales(),
+        metalPrices = dao.metalPrices(),
+        metalQuotes = dao.metalQuotes(),
+        investmentEntries = dao.investmentEntries(),
+    )
+}
+
+internal fun openLedgerDatabase(context: Context, name: String = "ledger.db") = Room.databaseBuilder(context, LedgerDatabase::class.java, name)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
         .build()
 
 class LedgerModel(application: Application) : AndroidViewModel(application) {
+    val pro = ProEntitlementManager(application)
     private val prefs = application.getSharedPreferences("pocket_ledger_prefs", Context.MODE_PRIVATE)
     private val database = openLedgerDatabase(application)
 
@@ -107,7 +310,7 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         private set
     var error by mutableStateOf<String?>(null)
         private set
-    var deletedForUndo by mutableStateOf<LedgerEntry?>(null)
+    var deletedForUndo by mutableStateOf<String?>(null)
         private set
     var balancesHidden by mutableStateOf(prefs.getBoolean("balances_hidden", false))
         private set
@@ -155,23 +358,6 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveScannedBillExpense(account: LedgerAccount, amountMinor: Long, note: String, categoryId: String?) {
-        val current = snapshot ?: return
-        if (busy || amountMinor <= 0L) return
-        val entry = LedgerEntry(
-            id = UUID.randomUUID().toString(),
-            accountId = account.id,
-            amountMinor = amountMinor,
-            isExpense = true,
-            note = note.trim().ifEmpty { "Scanned bill" },
-            createdAt = System.currentTimeMillis(),
-            categoryId = categoryId,
-        )
-        commit(current.copy(entries = listOf(entry) + current.entries)) {
-            database.ledger().insert(entry)
-        }
-    }
-
     suspend fun importStatementRows(rows: List<PreparedImportRow>, createMissingCategories: Boolean): String {
         val current = snapshot ?: return "Ledger is not loaded."
         if (rows.isEmpty()) return "No rows to import."
@@ -200,16 +386,20 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
                     categoryId = categoryId,
                 )
             }
+            val nextSnapshot = current.copy(
+                categories = current.categories + newCategories,
+                entries = (newEntries + current.entries).sortedByDescending { it.createdAt },
+            )
+            changedTransactionValidationError(current, nextSnapshot)?.let {
+                return "Could not import rows: ${it.name.lowercase().replace('_', ' ')}."
+            }
             withContext(Dispatchers.IO) {
                 database.withTransaction {
                     newCategories.forEach { database.ledger().insert(it) }
                     newEntries.forEach { database.ledger().insert(it) }
                 }
             }
-            snapshot = current.copy(
-                categories = current.categories + newCategories,
-                entries = (newEntries + current.entries).sortedByDescending { it.createdAt },
-            )
+            snapshot = nextSnapshot
             "Imported ${newEntries.size} entries."
         } catch (e: CancellationException) {
             throw e
@@ -219,14 +409,17 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadHomeWidgets(): List<HomeWidget> {
-        val raw = prefs.getString("home_widgets_v2", null) ?: return DefaultHomeWidgets
+        val raw = prefs.getString("home_widgets_v3", null)
+            ?: prefs.getString("home_widgets_v2", null)?.let { "ATTENTION,$it" }
+            ?: return DefaultHomeWidgets
+        if (raw.isEmpty()) return emptyList()
         val parsed = raw.split(",").mapNotNull { name -> HomeWidget.entries.firstOrNull { it.name == name } }
         return if (parsed.isEmpty()) DefaultHomeWidgets else parsed
     }
 
     fun updateHomeWidgets(widgets: List<HomeWidget>) {
         enabledHomeWidgets = widgets
-        prefs.edit().putString("home_widgets_v2", widgets.joinToString(",") { it.name }).apply()
+        prefs.edit().putString("home_widgets_v3", widgets.joinToString(",") { it.name }).apply()
     }
 
     fun clearError() { error = null }
@@ -276,28 +469,7 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         error = null
         viewModelScope.launch {
             try {
-                val dao = database.ledger()
-                snapshot = LedgerSnapshot(
-                    accounts = dao.accounts(),
-                    entries = dao.entries(),
-                    categories = dao.categories(),
-                    budgets = dao.budgets(),
-                    loans = dao.loans(),
-                    loanPayments = dao.loanPayments(),
-                    exchangeRates = dao.exchangeRates(),
-                    savingsGoals = dao.savingsGoals(),
-                    schedules = dao.schedules(),
-                    templates = dao.templates(),
-                    loanContacts = dao.loanContacts(),
-                    receipts = dao.receipts(),
-                    archive = dao.archive(),
-                    budgetLimits = dao.budgetLimits(),
-                    budgetHistory = dao.budgetHistory(),
-                    metalPurchases = dao.metalPurchases(),
-                    metalSales = dao.metalSales(),
-                    metalPrices = dao.metalPrices(),
-                    investmentEntries = dao.investmentEntries(),
-                )
+                snapshot = database.readLedger()
                 if (snapshot?.balances == null) error = "A balance is outside the supported range."
             } catch (e: CancellationException) {
                 throw e
@@ -319,6 +491,23 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         val current = snapshot ?: return
         if (busy) return
         val existing = request.existing
+        val name = LedgerStoreReducers.normalizeAccountName(request.name)
+        if (!LedgerStoreReducers.validateAccountName(name)) {
+            error = "Enter an account name."
+            return
+        }
+        if (!LedgerStoreReducers.validateAccountOpeningBalance(existing?.currency ?: request.currency, request.currency)) {
+            error = "The opening balance must use the account currency."
+            return
+        }
+        if (!LedgerStoreReducers.canArchiveAccount(
+                isArchiving = existing?.isArchived != true || request.isArchived,
+                isManagedLegacyLoanAccount = existing != null && current.loans.any { it.legacyAccountId == existing.id },
+            )
+        ) {
+            error = "This legacy loan account cannot be restored."
+            return
+        }
         if (existing != null && existing.type == "physicalAsset" &&
             current.entries.any { it.accountId == existing.id && it.assetTradeId != null } &&
             (existing.openingMinor != request.openingMinor || existing.type != request.type ||
@@ -329,16 +518,28 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val duplicate = current.accounts.any {
-            it.id != existing?.id && it.currency == request.currency && it.name.equals(request.name, ignoreCase = true)
+            it.id != existing?.id && it.currency == request.currency &&
+                LedgerStoreReducers.normalizeAccountName(it.name).equals(name, ignoreCase = true)
         }
         if (duplicate) {
             error = "An account with this name and currency already exists."
             return
         }
+        val activeAccountCount = current.accounts.count { !it.isArchived }
         if (existing == null) {
+            if (PocketLedgerTierPolicy.accountTypeRequiresPro(request.type) && !pro.hasProAccess) {
+                pro.requestUpgrade(ProFeature.ACCOUNT_TYPES)
+                error = "Investment and physical-asset accounts require Pocket Ledger Pro."
+                return
+            }
+            if (!request.isArchived && !PocketLedgerTierPolicy.canCreateAccount(request.type, activeAccountCount, pro.hasProAccess)) {
+                pro.requestUpgrade(ProFeature.ACCOUNTS)
+                error = "Free plan supports up to ${PocketLedgerTierPolicy.FREE_ACCOUNT_LIMIT} active accounts. Upgrade to Pro for unlimited accounts."
+                return
+            }
             val added = LedgerAccount(
                 id = UUID.randomUUID().toString(),
-                name = request.name,
+                name = name,
                 currency = request.currency,
                 openingMinor = request.openingMinor,
                 type = request.type,
@@ -352,8 +553,20 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
             )
             commit(current.copy(accounts = current.accounts + added)) { database.ledger().insert(added) }
         } else {
+            val becomingProType = PocketLedgerTierPolicy.accountTypeRequiresPro(request.type) && existing.type != request.type
+            val restoringArchived = existing.isArchived && !request.isArchived
+            if (becomingProType && !pro.hasProAccess) {
+                pro.requestUpgrade(ProFeature.ACCOUNT_TYPES)
+                error = "Investment and physical-asset accounts require Pocket Ledger Pro."
+                return
+            }
+            if (restoringArchived && !pro.hasProAccess && activeAccountCount >= PocketLedgerTierPolicy.FREE_ACCOUNT_LIMIT) {
+                pro.requestUpgrade(ProFeature.ACCOUNTS)
+                error = "Free plan supports up to ${PocketLedgerTierPolicy.FREE_ACCOUNT_LIMIT} active accounts. Upgrade to Pro to restore more."
+                return
+            }
             val updated = existing.copy(
-                name = request.name,
+                name = name,
                 openingMinor = request.openingMinor,
                 type = request.type,
                 includeInTotals = request.includeInTotals,
@@ -560,6 +773,27 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateSplitTransaction(
+        existing: LedgerEntry,
+        legs: List<SplitLegInput>,
+        note: String,
+        createdAt: Long = System.currentTimeMillis(),
+    ) {
+        val current = snapshot ?: return
+        if (busy || legs.isEmpty() || legs.any { it.amountMinor <= 0L }) return
+        val result = applySplitTransactionUpdate(current, existing, legs, note, createdAt)
+        if (result == null) {
+            error = "Linked payments, transfers, savings and asset trades cannot be edited as a split."
+            return
+        }
+        commit(result.snapshot) {
+            result.updatedEntries.forEach { database.ledger().update(it) }
+            if (result.insertedEntries.isNotEmpty()) database.ledger().insertAll(result.insertedEntries)
+            result.updatedReceipts.forEach { database.ledger().update(it) }
+            result.deletedEntries.forEach { database.ledger().delete(it) }
+        }
+    }
+
     fun duplicateEntry(entry: LedgerEntry) {
         val current = snapshot ?: return
         val account = current.accounts.firstOrNull { it.id == entry.accountId } ?: return
@@ -596,8 +830,34 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
                 entries = current.entries.filterNot { it.id in removedIds },
                 receipts = current.receipts - removedReceipts.toSet(),
             ),
+            onSuccess = {
+                deletedEntries = removed
+                deletedReceipts = removedReceipts
+                deletedForUndo = "${removed.size} entries"
+            },
         ) {
             removed.forEach { database.ledger().delete(it) }
+        }
+    }
+
+    fun bulkSetAccount(entryIds: Set<String>, accountId: String, onUpdated: (Set<String>) -> Unit) {
+        val current = snapshot ?: return
+        if (busy || entryIds.isEmpty()) return
+        val target = current.accounts.firstOrNull { it.id == accountId && !it.isArchived } ?: return
+        val eligible = current.accounts.filter { it.currency == target.currency }.map { it.id }.toSet()
+        val grouped = current.entries.mapNotNull { it.transactionId }.groupingBy { it }.eachCount()
+        val ids = current.entries.filter {
+            it.id in entryIds && it.accountId in eligible && !it.isTransfer && it.loanId == null &&
+                it.savingsGoalId == null && it.assetTradeId == null &&
+                (it.transactionId == null || grouped[it.transactionId] == 1)
+        }.map { it.id }.toSet()
+        if (ids.isEmpty()) {
+            error = "No unlinked, single-account entries match the target currency."
+            return
+        }
+        val updated = current.entries.map { if (it.id in ids) it.copy(accountId = accountId) else it }
+        commit(current.copy(entries = updated), onSuccess = { onUpdated(ids) }) {
+            updated.filter { it.id in ids }.forEach { database.ledger().update(it) }
         }
     }
 
@@ -635,7 +895,7 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         val receipts = current.receipts.filter { it.entryId in ids }
         val next = current.copy(entries = current.entries.filterNot { it.id in ids }, receipts = current.receipts - receipts.toSet())
         commit(next, onSuccess = {
-            deletedForUndo = entry
+            deletedForUndo = entry.note.ifBlank { if (entry.isExpense) "expense" else "income" }
             deletedEntries = removed
             deletedReceipts = receipts
         }) { removed.forEach { database.ledger().delete(it) } }
@@ -1037,68 +1297,126 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun importBackupJson(json: String): String {
-        val current = snapshot ?: return "Ledger is not loaded."
-        if (busy || isLocked) return "Unlock the ledger and wait for other changes to finish."
-        if (!current.isEmptyForImport()) return "Restore requires an empty ledger. No data was changed."
-        busy = true
-        try {
-            val next = withContext(Dispatchers.Default) { parseV1BackupJson(json) }
-                ?: return "Invalid or unsupported backup. No data was changed."
-            if (next.balances == null) return "A balance is outside the supported range."
-            if (isLocked) return "Unlock the ledger and retry."
-            withContext(kotlinx.coroutines.NonCancellable) {
-                database.withTransaction { database.ledger().insertBackup(next) }
-                snapshot = next
-                dismissUndo()
+    fun updateTransfer(
+        existing: LedgerEntry,
+        from: LedgerAccount,
+        to: LedgerAccount,
+        fromMinor: Long,
+        toMinor: Long,
+        note: String,
+        createdAt: Long = System.currentTimeMillis(),
+    ) {
+        val current = snapshot ?: return
+        if (busy) return
+        if (from.id == to.id || fromMinor <= 0L || toMinor <= 0L) {
+            error = "Choose two different accounts and positive amounts."
+            return
+        }
+        if (from.currency == to.currency) {
+            val check = LedgerBalances.sameCurrencyTransfer(
+                outflows = listOf(TransferLeg(from.id, fromMinor)),
+                inflows = listOf(TransferLeg(to.id, toMinor)),
+                requireDistinctAccounts = true,
+            )
+            if (check.error != null) {
+                error = "Same-currency transfer legs must match and be positive."
+                return
             }
-            return "Restored ${next.accounts.size} accounts, ${next.entries.size} entries and ${next.receipts.size} receipts."
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            return "Restore failed. The original ledger was kept."
-        } finally {
-            busy = false
+        }
+        val result = applyTransferUpdate(current, existing, from, to, fromMinor, toMinor, note, createdAt)
+        if (result == null) {
+            error = "This transfer cannot be edited directly."
+            return
+        }
+        commit(result.snapshot) {
+            result.updatedEntries.forEach { database.ledger().update(it) }
+            if (result.insertedEntries.isNotEmpty()) database.ledger().insertAll(result.insertedEntries)
+            result.updatedReceipts.forEach { database.ledger().update(it) }
+            result.deletedEntries.forEach { database.ledger().delete(it) }
         }
     }
 
-    suspend fun mergeBackupJson(json: String): String {
+    var hasRecovery by mutableStateOf(getApplication<Application>().getDatabasePath(RECOVERY_DATABASE).exists())
+        private set
+
+    private suspend fun saveRecovery(current: LedgerSnapshot) {
+        if (current.isEmptyForImport()) return
+        withContext(Dispatchers.IO) {
+            val recovery = openLedgerDatabase(getApplication(), RECOVERY_DATABASE)
+            try {
+                recovery.withTransaction {
+                    recovery.ledger().clearAllData()
+                    recovery.ledger().insertBackup(current)
+                }
+            } finally {
+                recovery.close()
+            }
+        }
+        hasRecovery = true
+    }
+
+    suspend fun applyBackup(action: BackupAction): String {
         val current = snapshot ?: return "Ledger is not loaded."
         if (busy || isLocked) return "Unlock the ledger and wait for other changes to finish."
-        if (current.isEmptyForImport()) return importBackupJson(json)
         busy = true
         try {
-            val incoming = withContext(Dispatchers.Default) { parseV1BackupJson(json) }
-                ?: return "Invalid or unsupported backup. No data was changed."
-            val merged = mergeSnapshots(current, incoming)
-            if (merged.balances == null) return "A merged balance is outside the supported range."
+            val next = when (action) {
+                BackupAction.DeleteRecovery -> {
+                    val deleted = withContext(Dispatchers.IO) {
+                        getApplication<Application>().deleteDatabase(RECOVERY_DATABASE)
+                    }
+                    if (!deleted) return "Could not delete the recovery copy."
+                    hasRecovery = false
+                    return "Recovery copy deleted."
+                }
+                BackupAction.Recover -> withContext(Dispatchers.IO) {
+                    val recovery = openLedgerDatabase(getApplication(), RECOVERY_DATABASE)
+                    try {
+                        recovery.readLedger().also { check(!it.isEmptyForImport()) }
+                    } finally {
+                        recovery.close()
+                    }
+                }
+                BackupAction.Erase -> LedgerSnapshot(emptyList(), emptyList())
+                is BackupAction.Import -> {
+                    val incoming = withContext(Dispatchers.Default) { parseV1BackupJson(action.json) }
+                        ?: return "Invalid or unsupported backup. No data was changed."
+                    if (action.merge) {
+                        try {
+                            mergeSnapshots(current, incoming)
+                        } catch (e: IllegalArgumentException) {
+                            return e.message ?: "Incompatible accounts."
+                        }
+                    } else incoming
+                }
+            }
+            if (next.balances == null) return "A balance is outside the supported range."
+            if (isLocked) return "Unlock the ledger and retry."
+            if (action == BackupAction.Erase || (action is BackupAction.Import && !action.merge)) {
+                saveRecovery(current)
+            }
             if (isLocked) return "Unlock the ledger and retry."
             withContext(kotlinx.coroutines.NonCancellable) {
                 database.withTransaction {
                     database.ledger().clearAllData()
-                    database.ledger().insertBackup(merged)
+                    database.ledger().insertBackup(next)
                 }
-                snapshot = merged
+                snapshot = next
                 dismissUndo()
+                dismissScheduleUndo()
             }
-            val addedAccounts = merged.accounts.size - current.accounts.size
-            val addedEntries = merged.entries.size - current.entries.size
-            return "Merged $addedAccounts new accounts and $addedEntries new entries."
+            return when {
+                action == BackupAction.Erase -> "Ledger erased. A recovery copy was saved."
+                action is BackupAction.Import && action.merge ->
+                    "Merged ${next.accounts.size - current.accounts.size} new accounts and ${next.entries.size - current.entries.size} new entries."
+                else -> "Restored ${next.accounts.size} accounts, ${next.entries.size} entries and ${next.receipts.size} receipts."
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            return "Merge failed. The original ledger was kept."
+            return "Could not complete the operation. The original ledger was kept."
         } finally {
             busy = false
-        }
-    }
-
-    fun eraseLedgerData() {
-        val current = snapshot ?: return
-        if (busy || isLocked) return
-        val empty = LedgerSnapshot(accounts = emptyList(), entries = emptyList())
-        commit(empty, onSuccess = ::dismissUndo) {
-            database.ledger().clearAllData()
         }
     }
 
@@ -1108,8 +1426,18 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
 
     fun saveCategory(existingId: String?, name: String, parentId: String?, includeInTotals: Boolean, systemImage: String) {
         val current = snapshot ?: return
-        val trimmed = name.trim()
+        val trimmed = LedgerStoreReducers.normalizeCategoryName(name)
         if (busy || trimmed.isEmpty()) return
+        val categoryId = existingId ?: UUID.randomUUID().toString()
+        val categoryNodes = current.categories.map(LedgerCategoryEntity::toCategoryNode)
+        if (!LedgerStoreReducers.validateCategoryParent(categoryId, parentId, categoryNodes.associateBy { it.id })) {
+            error = "Choose a valid parent category without a cycle."
+            return
+        }
+        if (LedgerStoreReducers.hasDuplicateCategorySiblingName(categoryId, parentId, trimmed, categoryNodes)) {
+            error = "A category with this name already exists here."
+            return
+        }
         if (existingId != null) {
             val existing = current.categories.firstOrNull { it.id == existingId } ?: return
             val updated = existing.copy(name = trimmed, parentId = parentId, includeInTotals = includeInTotals, systemImage = systemImage)
@@ -1117,7 +1445,7 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
                 database.ledger().update(updated)
             }
         } else {
-            val item = LedgerCategoryEntity(UUID.randomUUID().toString(), trimmed, parentId, includeInTotals, false, systemImage)
+            val item = LedgerCategoryEntity(categoryId, trimmed, parentId, includeInTotals, false, systemImage)
             commit(current.copy(categories = current.categories + item)) { database.ledger().insert(item) }
         }
     }
@@ -1216,11 +1544,29 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
 
     fun addBudget(categoryId: String, currency: String, limitMinor: Long, month: Int, rollover: Boolean) {
         val current = snapshot ?: return
-        if (busy || limitMinor <= 0L) return
+        if (busy) return
         val existing = current.budgets.find {
             it.categoryId == categoryId && it.currency == currency && it.activeIn(month)
         }
         if (existing != null) {
+            if (rollover && !PocketLedgerTierPolicy.canUseRollover(existing.rollover, pro.hasProAccess)) {
+                pro.requestUpgrade(ProFeature.BUDGET_ROLLOVER)
+                error = "Budget rollover requires Pocket Ledger Pro."
+                return
+            }
+            val validLimitChange = LedgerStoreReducers.validateBudgetLimitChange(
+                limitMinorUnits = limitMinor,
+                budgetCurrency = existing.currency,
+                limitCurrency = currency,
+                budgetExists = existing.activeIn(month),
+                dateNotFuture = month <= currentMonthKey(),
+                budgetStartedBeforeMonthEnd = existing.startMonth <= month,
+                monthAlreadyArchived = current.budgetHistory.any { it.budgetId == existing.id && it.month == month },
+            )
+            if (!validLimitChange) {
+                error = "This budget limit cannot be changed for that month."
+                return
+            }
             val limit = LedgerBudgetLimitEntity(existing.id, month, limitMinor)
             val changes = current.budgetLimits.filterNot { it.budgetId == existing.id && it.month == month } + limit
             val updatedBudget = if (existing.rollover != rollover) existing.copy(rollover = rollover) else existing
@@ -1232,6 +1578,22 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
                 database.ledger().insert(limit)
             }
         } else {
+            val activeBudgets = current.budgets.count { it.endMonth == null }
+            if (!PocketLedgerTierPolicy.canCreateBudget(activeBudgets, pro.hasProAccess)) {
+                pro.requestUpgrade(ProFeature.BUDGETS)
+                error = "Free plan supports up to ${PocketLedgerTierPolicy.FREE_BUDGET_LIMIT} budgets. Upgrade to Pro for unlimited budgets."
+                return
+            }
+            if (rollover && !PocketLedgerTierPolicy.canUseRollover(false, pro.hasProAccess)) {
+                pro.requestUpgrade(ProFeature.BUDGET_ROLLOVER)
+                error = "Budget rollover requires Pocket Ledger Pro."
+                return
+            }
+            val categoryExists = current.categories.any { it.id == categoryId && !it.isArchived }
+            if (!LedgerStoreReducers.validateBudgetInput(categoryExists, limitMinor, currency, currency)) {
+                error = "Choose an active category and enter a positive budget limit."
+                return
+            }
             if (month != currentMonthKey()) {
                 error = "New budgets start in the current month."
                 return
@@ -1322,8 +1684,13 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         if (busy) return
         val existing = current.loans.firstOrNull { it.id == loan.id } ?: return
         val account = current.accounts.firstOrNull { it.id == accountId && it.isCashOrBank() } ?: return
+        val allowed = LedgerStoreReducers.canRecordLoanPayment(
+            existing.principalMinor,
+            existing.settledMinor,
+            loanAmountMinor,
+        )
         val total = LedgerLoans.settledAfterPayment(existing.principalMinor, existing.settledMinor, loanAmountMinor)
-        if (total == null || accountAmountMinor <= 0L) {
+        if (!allowed || total == null || accountAmountMinor <= 0L) {
             error = "Enter a positive payment no larger than the outstanding loan."
             return
         }
@@ -1488,6 +1855,7 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         val current = snapshot ?: return
         if (busy) return
         val existing = current.loans.firstOrNull { it.id == loan.id } ?: return
+        if (!LedgerStoreReducers.canResolveLoans(listOf(existing.principalMinor), listOf(existing.settledMinor), 1)) return
         val updated = existing.copy(settledMinor = existing.principalMinor, resolvedAt = System.currentTimeMillis())
         commit(current.copy(loans = current.loans.map { if (it.id == updated.id) updated else it })) {
             database.ledger().update(updated)
@@ -1498,7 +1866,9 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         val current = snapshot ?: return
         if (busy) return
         val now = System.currentTimeMillis()
-        val targetIds = group.loans.filter { it.currency == currency && !it.isClosed() }.map { it.id }.toSet()
+        val targets = group.loans.filter { it.currency == currency && !it.isClosed() }
+        if (!LedgerStoreReducers.canResolveLoans(targets.map { it.principalMinor }, targets.map { it.settledMinor }, targets.size)) return
+        val targetIds = targets.map { it.id }.toSet()
         if (targetIds.isEmpty()) return
         val updatedLoans = current.loans.map { loan ->
             if (loan.id in targetIds) loan.copy(settledMinor = loan.principalMinor, resolvedAt = now) else loan
@@ -1522,11 +1892,25 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
 
     fun saveExchangeRate(base: String, quote: String, rateText: String) {
         val current = snapshot ?: return
-        if (busy || base == quote || rateText.isBlank()) return
-        val id = "$base-$quote"
-        val item = LedgerExchangeRateEntity(id, base, quote, rateText.trim())
-        val updated = current.exchangeRates.filterNot { it.id == id } + item
-        commit(current.copy(exchangeRates = updated)) { database.ledger().upsert(item) }
+        if (busy) return
+        val normalizedRate = LedgerStoreReducers.normalizeExchangeRateText(rateText)
+        if (!LedgerStoreReducers.validateExchangeRate(base, quote, normalizedRate)) {
+            error = "Enter a valid positive exchange rate for two currencies."
+            return
+        }
+        val existing = current.exchangeRates.firstOrNull {
+            LedgerStoreReducers.isSameExchangeRatePair(base, quote, it.baseCurrency, it.quoteCurrency)
+        }
+        val id = existing?.id ?: "$base-$quote"
+        val item = LedgerExchangeRateEntity(id, base, quote, normalizedRate)
+        val duplicates = current.exchangeRates.filter {
+            LedgerStoreReducers.isSameExchangeRatePair(base, quote, it.baseCurrency, it.quoteCurrency)
+        }.filterNot { it.id == id }
+        val updated = current.exchangeRates.filterNot { it.id == id || it in duplicates } + item
+        commit(current.copy(exchangeRates = updated)) {
+            duplicates.forEach { database.ledger().delete(it) }
+            database.ledger().upsert(item)
+        }
     }
 
     fun deleteExchangeRate(item: ExchangeRateUiItem) {
@@ -1539,15 +1923,31 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
 
     fun saveSavingsGoal(existingId: String?, name: String, currency: String, targetMinor: Long, targetDate: Long?) {
         val current = snapshot ?: return
-        if (busy || name.isBlank() || targetMinor <= 0L) return
+        if (busy) return
         val existing = existingId?.let { id -> current.savingsGoals.firstOrNull { it.id == id } }
+        val normalizedName = LedgerStoreReducers.normalizeSavingsGoalName(name)
+        val targetCurrency = existing?.currency ?: currency
+        val savedMinor = existing?.savedMinor ?: 0L
+        if (!LedgerStoreReducers.validateSavingsGoalInput(
+                normalizedName,
+                targetMinor,
+                targetCurrency,
+                savedMinor,
+                existing?.currency ?: targetCurrency,
+                existing?.savedMinor,
+                existing?.currency,
+            )
+        ) {
+            error = "Enter a name and positive savings goal in one currency."
+            return
+        }
         if (existing != null) {
-            val updated = existing.copy(name = name.trim(), targetMinor = targetMinor, targetDate = targetDate)
+            val updated = existing.copy(name = normalizedName, targetMinor = targetMinor, targetDate = targetDate)
             commit(current.copy(savingsGoals = current.savingsGoals.map { if (it.id == updated.id) updated else it })) {
                 database.ledger().update(updated)
             }
         } else {
-            val goal = LedgerSavingsGoalEntity(UUID.randomUUID().toString(), name.trim(), currency, targetMinor, 0L, targetDate)
+            val goal = LedgerSavingsGoalEntity(UUID.randomUUID().toString(), normalizedName, targetCurrency, targetMinor, 0L, targetDate)
             commit(current.copy(savingsGoals = current.savingsGoals + goal)) { database.ledger().insert(goal) }
         }
     }
@@ -1591,7 +1991,20 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
     fun saveSchedule(item: LedgerScheduleEntity) {
         val current = snapshot ?: return
         if (busy || item.amountMinor <= 0L) return
-        val existing = current.schedules.any { it.id == item.id }
+        val existingItem = current.schedules.firstOrNull { it.id == item.id }
+        val enabledCount = current.schedules.count { it.isEnabled }
+        if (!PocketLedgerTierPolicy.canActivateSchedule(
+                isEnabled = item.isEnabled,
+                isAlreadyEnabled = existingItem?.isEnabled == true,
+                enabledCount = enabledCount,
+                hasPro = pro.hasProAccess,
+            )
+        ) {
+            pro.requestUpgrade(ProFeature.SCHEDULES)
+            error = "Free plan supports up to ${PocketLedgerTierPolicy.FREE_ENABLED_SCHEDULE_LIMIT} active schedules. Upgrade to Pro for more."
+            return
+        }
+        val existing = existingItem != null
         val schedules = if (existing) current.schedules.map { if (it.id == item.id) item else it }
             else current.schedules + item
         commit(current.copy(schedules = schedules)) {
@@ -1602,49 +2015,80 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
     fun toggleSchedule(item: ScheduledUiItem) {
         val current = snapshot ?: return
         val existing = current.schedules.firstOrNull { it.id == item.id } ?: return
-        val updated = existing.copy(isEnabled = !existing.isEnabled)
+        val nextEnabled = !existing.isEnabled
+        if (!PocketLedgerTierPolicy.canActivateSchedule(
+                isEnabled = nextEnabled,
+                isAlreadyEnabled = existing.isEnabled,
+                enabledCount = current.schedules.count { it.isEnabled },
+                hasPro = pro.hasProAccess,
+            )
+        ) {
+            pro.requestUpgrade(ProFeature.SCHEDULES)
+            error = "Free plan supports up to ${PocketLedgerTierPolicy.FREE_ENABLED_SCHEDULE_LIMIT} active schedules. Upgrade to Pro for more."
+            return
+        }
+        val updated = existing.copy(isEnabled = nextEnabled)
         commit(current.copy(schedules = current.schedules.map { if (it.id == updated.id) updated else it })) {
             database.ledger().update(updated)
         }
     }
 
-    fun runScheduleNow(item: ScheduledUiItem) {
+    private var scheduledUndo by mutableStateOf<ScheduleRecord?>(null)
+
+    fun recordDueSchedules() {
         val current = snapshot ?: return
-        val existing = current.schedules.firstOrNull { it.id == item.id } ?: return
-        if (busy) return
-        val entry = LedgerEntry(
-            UUID.randomUUID().toString(), existing.accountId, existing.amountMinor, existing.isExpense,
-            existing.note.ifBlank { "Scheduled" }, System.currentTimeMillis(),
-            categoryId = existing.categoryId,
-        )
-        val freq = RecurrenceFrequency.entries.firstOrNull { it.name == existing.frequency } ?: RecurrenceFrequency.MONTHLY
-        val rule = if (existing.monthlyRule == "lastDayOfMonth") {
-            com.josephlteif.pocketledger.shared.MonthlyRecurrenceRule.LAST_DAY_OF_MONTH
-        } else {
-            com.josephlteif.pocketledger.shared.MonthlyRecurrenceRule.DAY_OF_MONTH
+        if (busy || isLocked || error != null || editor != null) return
+        val records = dueScheduleRecords(current.schedules, System.currentTimeMillis())
+        if (records.isEmpty()) return
+        val updates = records.associateBy { it.before.id }
+        commit(current.copy(
+            entries = (records.flatMap { it.entries } + current.entries).sortedByDescending { it.createdAt },
+            schedules = current.schedules.map { updates[it.id]?.after ?: it },
+        ), onSuccess = {
+            updates.values.forEach { getApplication<Application>().notifyRecorded(it.before) }
+        }) {
+            records.forEach { record -> record.entries.forEach { database.ledger().insert(it) } }
+            updates.values.forEach { database.ledger().update(it.after) }
         }
-        val next = LedgerSchedules.nextDate(
-            CalendarDate(existing.nextYear, existing.nextMonth, existing.nextDay),
-            freq,
-            existing.monthlyDay ?: existing.nextDay,
-            rule,
-        )
-        val updated = if (next == null) existing.copy(isEnabled = false)
-            else existing.copy(nextYear = next.year, nextMonth = next.month, nextDay = next.day)
-        val nextSnapshot = current.copy(
-            entries = listOf(entry) + current.entries,
-            schedules = current.schedules.map { if (it.id == updated.id) updated else it },
-        )
-        commit(nextSnapshot) {
-            database.ledger().insert(entry)
-            database.ledger().update(updated)
+    }
+
+    fun canUndoSchedule(current: LedgerSnapshot): Boolean {
+        val record = scheduledUndo ?: return false
+        return record.after in current.schedules && current.entries.containsAll(record.entries) &&
+            current.receipts.none { receipt -> record.entries.any { it.id == receipt.entryId } }
+    }
+
+    fun dismissScheduleUndo() { scheduledUndo = null }
+
+    fun undoSchedule() {
+        val current = snapshot ?: return
+        val record = scheduledUndo ?: return
+        if (!canUndoSchedule(current)) return
+        commit(current.copy(
+            entries = current.entries - record.entries.toSet(),
+            schedules = current.schedules.map { if (it == record.after) record.before else it },
+        ), onSuccess = ::dismissScheduleUndo) {
+            record.entries.forEach { database.ledger().delete(it) }
+            database.ledger().update(record.before)
         }
     }
 
     fun toggleScheduleEntity(schedule: LedgerScheduleEntity) {
         val current = snapshot ?: return
         val existing = current.schedules.firstOrNull { it.id == schedule.id } ?: return
-        val updated = existing.copy(isEnabled = !existing.isEnabled)
+        val nextEnabled = !existing.isEnabled
+        if (!PocketLedgerTierPolicy.canActivateSchedule(
+                isEnabled = nextEnabled,
+                isAlreadyEnabled = existing.isEnabled,
+                enabledCount = current.schedules.count { it.isEnabled },
+                hasPro = pro.hasProAccess,
+            )
+        ) {
+            pro.requestUpgrade(ProFeature.SCHEDULES)
+            error = "Free plan supports up to ${PocketLedgerTierPolicy.FREE_ENABLED_SCHEDULE_LIMIT} active schedules. Upgrade to Pro for more."
+            return
+        }
+        val updated = existing.copy(isEnabled = nextEnabled)
         commit(current.copy(schedules = current.schedules.map { if (it.id == updated.id) updated else it })) {
             database.ledger().update(updated)
         }
@@ -1652,31 +2096,14 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
 
     fun runScheduleEntity(schedule: LedgerScheduleEntity) {
         val current = snapshot ?: return
-        val existing = current.schedules.firstOrNull { it.id == schedule.id } ?: return
-        if (busy) return
-        val now = System.currentTimeMillis()
-        val entry = LedgerEntry(
-            UUID.randomUUID().toString(), existing.accountId, existing.amountMinor, existing.isExpense,
-            existing.note.ifBlank { "Scheduled" }, now, categoryId = existing.categoryId,
-        )
-        val freq = RecurrenceFrequency.entries.firstOrNull { it.name == existing.frequency } ?: RecurrenceFrequency.MONTHLY
-        val rule = if (existing.monthlyRule == "lastDayOfMonth") {
-            com.josephlteif.pocketledger.shared.MonthlyRecurrenceRule.LAST_DAY_OF_MONTH
-        } else {
-            com.josephlteif.pocketledger.shared.MonthlyRecurrenceRule.DAY_OF_MONTH
-        }
-        val next = LedgerSchedules.nextDate(
-            CalendarDate(existing.nextYear, existing.nextMonth, existing.nextDay),
-            freq, existing.monthlyDay ?: existing.nextDay, rule,
-        )
-        val updated = if (next == null) existing.copy(isEnabled = false, lastRunDate = now)
-        else existing.copy(nextYear = next.year, nextMonth = next.month, nextDay = next.day, lastRunDate = now)
+        if (busy || !schedule.isEnabled || schedule !in current.schedules) return
+        val record = schedule.recordOccurrence(System.currentTimeMillis())
         commit(current.copy(
-            entries = (listOf(entry) + current.entries).sortedByDescending { it.createdAt },
-            schedules = current.schedules.map { if (it.id == updated.id) updated else it },
-        )) {
-            database.ledger().insert(entry)
-            database.ledger().update(updated)
+            entries = (record.entries + current.entries).sortedByDescending { it.createdAt },
+            schedules = current.schedules.map { if (it == schedule) record.after else it },
+        ), onSuccess = { scheduledUndo = record }) {
+            record.entries.forEach { database.ledger().insert(it) }
+            database.ledger().update(record.after)
         }
     }
 
@@ -1685,16 +2112,7 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         val existing = current.schedules.firstOrNull { it.id == schedule.id } ?: return
         if (busy) return
         val now = System.currentTimeMillis()
-        val freq = RecurrenceFrequency.entries.firstOrNull { it.name == existing.frequency } ?: RecurrenceFrequency.MONTHLY
-        val rule = if (existing.monthlyRule == "lastDayOfMonth") {
-            com.josephlteif.pocketledger.shared.MonthlyRecurrenceRule.LAST_DAY_OF_MONTH
-        } else {
-            com.josephlteif.pocketledger.shared.MonthlyRecurrenceRule.DAY_OF_MONTH
-        }
-        val next = LedgerSchedules.nextDate(
-            CalendarDate(existing.nextYear, existing.nextMonth, existing.nextDay),
-            freq, existing.monthlyDay ?: existing.nextDay, rule,
-        )
+        val next = existing.nextOccurrence()
         val updated = if (next == null) existing.copy(isEnabled = false, lastSkippedDate = now)
         else existing.copy(nextYear = next.year, nextMonth = next.month, nextDay = next.day, lastSkippedDate = now)
         commit(current.copy(schedules = current.schedules.map { if (it.id == updated.id) updated else it })) {
@@ -1724,7 +2142,7 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         val existing = current.templates.any { it.id == item.id }
         val templates = if (existing) current.templates.map { if (it.id == item.id) item else it }
             else current.templates + item
-        commit(current.copy(templates = templates)) {
+        commit(current.copy(templates = templates), keepEditor = true) {
             if (existing) database.ledger().update(item) else database.ledger().insert(item)
         }
     }
@@ -1741,7 +2159,14 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
             createdAt = System.currentTimeMillis(),
             categoryId = item.categoryId,
         )
-        show(Editor(if (item.isExpense) EditorMode.EXPENSE else EditorMode.INCOME, account, prefill))
+        if (item.movementsJson != null) {
+            val entries = prefill.copy(id = java.util.UUID.randomUUID().toString()).withDraftMovements(item.movementsJson)
+            commit(current.copy(entries = entries + current.entries)) {
+                entries.forEach { database.ledger().insert(it) }
+            }
+        } else {
+            show(Editor(if (item.isExpense) EditorMode.EXPENSE else EditorMode.INCOME, account, prefill))
+        }
     }
 
     fun deleteTemplate(item: TemplateUiItem) {
@@ -1753,11 +2178,7 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun commit(next: LedgerSnapshot, keepEditor: Boolean = false, onSuccess: () -> Unit = {}, write: suspend () -> Unit) {
-        if (busy || isLocked) return
-        if (next.balances == null) {
-            error = "This amount would put the balance outside the supported range."
-            return
-        }
+        if (!canCommitSnapshot(next)) return
         busy = true
         error = null
         viewModelScope.launch {
@@ -1782,13 +2203,32 @@ class LedgerModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    override fun onCleared() { database.close() }
+    private fun canCommitSnapshot(next: LedgerSnapshot): Boolean {
+        if (busy || isLocked) return false
+        if (next.balances == null) {
+            error = "This amount would put the balance outside the supported range."
+            return false
+        }
+        val validationError = snapshot?.let { changedTransactionValidationError(it, next) }
+        if (validationError != null) {
+            error = "Transaction validation failed: ${validationError.name.lowercase().replace('_', ' ')}."
+            return false
+        }
+        return true
+    }
+
+    override fun onCleared() {
+        pro.endConnection()
+        database.close()
+    }
 }
 
 val LocalLedgerLocked = compositionLocalOf { false }
 
 class MainActivity : FragmentActivity() {
+    private var command by mutableStateOf<String?>(null)
     private val model by viewModels<LedgerModel>()
+    private var reminderTarget by mutableStateOf<String?>(null)
 
     override fun onStop() {
         if (!isChangingConfigurations) model.relock()
@@ -1797,14 +2237,35 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        reminderTarget = intent.getStringExtra(REMINDER_TARGET)
+        command = intent.getStringExtra(LEDGER_COMMAND)?.take(256)
+        addOnNewIntentListener { incoming ->
+            incoming.getStringExtra(LEDGER_COMMAND)?.let { command = it.take(256) }
+            incoming.getStringExtra(REMINDER_TARGET)?.let {
+                setIntent(incoming)
+                reminderTarget = it
+            }
+        }
         enableEdgeToEdge()
+        installLedgerShortcuts()
         setContent {
+            val receiptInput = rememberReceiptInput()
             PocketLedgerTheme(appearanceMode = model.appearanceMode) {
+                var voice by androidx.compose.runtime.remember { mutableStateOf(false) }
+                VoiceCommandDialog(voice && !model.isLocked, { voice = false }) { command = it }
                 androidx.compose.runtime.SideEffect {
                     val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
                     if (model.appLockEnabled) window.addFlags(secure) else window.clearFlags(secure)
                 }
                 val ledger = model.snapshot
+                androidx.compose.runtime.LaunchedEffect(ledger?.schedules, model.isLocked, model.editor == null) {
+                    lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                        while (true) {
+                            model.recordDueSchedules()
+                            kotlinx.coroutines.delay(60_000L)
+                        }
+                    }
+                }
                 if (ledger?.balances == null) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         if (model.busy) CircularProgressIndicator()
@@ -1848,14 +2309,33 @@ class MainActivity : FragmentActivity() {
                             onRealizeInvestmentGainLoss = model::realizeInvestmentGainLoss,
                             onRecordOtherAssetSale = model::recordOtherAssetSale,
                         )
-                        if (!model.isLocked && LedgerSetupLogic.shouldShowSetupWizard(ledger, model.setupCompleted)) {
+                        var showSetupGuide by androidx.compose.runtime.remember { mutableStateOf(false) }
+                        androidx.activity.compose.BackHandler(enabled = showSetupGuide) {
+                            showSetupGuide = false
+                        }
+                        if (!model.isLocked && (showSetupGuide || LedgerSetupLogic.shouldShowSetupWizard(ledger, model.setupCompleted))) {
                             SetupWizardScreen(
-                                onCreateFirstLedger = model::createFirstLedgerFromSetup,
-                                onOpenImportBackup = model::completeSetupWizard,
-                                onSkip = model::completeSetupWizard,
+                                onCreateFirstLedger = { draft ->
+                                    showSetupGuide = false
+                                    model.createFirstLedgerFromSetup(draft)
+                                },
+                                onOpenImportBackup = {
+                                    showSetupGuide = false
+                                    model.completeSetupWizard()
+                                },
+                                onSkip = {
+                                    showSetupGuide = false
+                                    model.completeSetupWizard()
+                                },
                             )
                         } else {
                         LedgerScreen(
+                            reminderTarget = reminderTarget.takeUnless { model.isLocked || model.editor != null },
+                            onReminderHandled = { reminderTarget = null; intent.removeExtra(REMINDER_TARGET) },
+                            receiptInput = receiptInput,
+                            command = command,
+                            onCommandHandled = { command = null; intent.removeExtra(LEDGER_COMMAND) },
+                            onVoice = { voice = true },
                             snapshot = ledger,
                             balances = ledger.balances,
                             balancesHidden = model.balancesHidden,
@@ -1869,11 +2349,12 @@ class MainActivity : FragmentActivity() {
                             onVerifyCurrentPin = model::verifyPin,
                             onUpdateHomeWidgets = model::updateHomeWidgets,
                             loanActions = loanActions,
-                            onImportBackupJson = model::importBackupJson,
-                            onMergeBackupJson = model::mergeBackupJson,
+                            hasRecovery = model.hasRecovery,
+                            onBackup = model::applyBackup,
                             onImportStatementRows = model::importStatementRows,
-                            onSaveScannedBill = model::saveScannedBillExpense,
-                            onEraseLedger = model::eraseLedgerData,
+                            onSaveScannedBill = { account, amount, note, category, receipt ->
+                                model.saveEntry(null, account, true, amount, note, category, pendingReceipts = listOfNotNull(receipt))
+                            },
                             onUndoDelete = model::undoDelete,
                             onDismissUndo = model::dismissUndo,
                             onOpenEditor = model::show,
@@ -1896,6 +2377,9 @@ class MainActivity : FragmentActivity() {
                             onAddSchedule = model::saveSchedule,
                             onToggleSchedule = model::toggleScheduleEntity,
                             onRunScheduleNow = model::runScheduleEntity,
+                            canUndoSchedule = model.canUndoSchedule(ledger),
+                            onUndoSchedule = model::undoSchedule,
+                            onDismissScheduleUndo = model::dismissScheduleUndo,
                             onSkipScheduleNext = model::skipScheduleNext,
                             onDeleteSchedule = model::deleteScheduleEntity,
                             onAddTemplate = model::saveTemplate,
@@ -1903,13 +2387,23 @@ class MainActivity : FragmentActivity() {
                             onDeleteTemplate = model::deleteTemplate,
                             onBulkDeleteEntries = model::bulkDeleteEntries,
                             onBulkSetCategory = model::bulkSetCategory,
+                            onBulkSetAccount = model::bulkSetAccount,
+                            onOpenSetupGuide = { showSetupGuide = true },
+                            pro = model.pro,
                         )
+                        }
+                        if (model.pro.showUpgradeDialog && !model.isLocked) {
+                            ProUpgradeDialog(
+                                pro = model.pro,
+                                activity = this@MainActivity,
+                                onDismiss = model.pro::dismissUpgrade,
+                            )
                         }
                         model.editor?.let { form ->
                             when (form.mode) {
                                 EditorMode.ACCOUNT, EditorMode.EDIT_ACCOUNT, EditorMode.PHYSICAL_ASSET -> {
                                     AccountEditorSheet(
-                                        existing = form.account,
+                                        existing = form.account?.takeIf { it.id.isNotEmpty() },
                                         initialType = if (form.mode == EditorMode.PHYSICAL_ASSET) "physicalAsset" else form.account?.type ?: "cash",
                                         initialMetalType = form.account?.metalType,
                                         initialMetalUnit = form.account?.metalUnit,
@@ -1945,18 +2439,37 @@ class MainActivity : FragmentActivity() {
                                         )
                                     }
                                 }
+                                EditorMode.INVESTMENT_PURCHASE -> {
+                                    InvestmentPurchaseSheet(
+                                        accounts = ledger.accounts,
+                                        busy = model.busy,
+                                        error = model.error,
+                                        dismiss = { model.show(null) },
+                                        onCreateInvestmentAccount = {
+                                            model.show(Editor(EditorMode.ACCOUNT, LedgerAccount("", "", "USD", 0L, "investment")))
+                                        },
+                                        onSavePurchase = { from, investment, amountMinor, note, createdAt ->
+                                            model.saveTransfer(from, investment, amountMinor, amountMinor, note, createdAt)
+                                        },
+                                    )
+                                }
                                 else -> {
                                     TransactionEditorSheet(
                                         form = form,
                                         accounts = ledger.accounts,
+                                        entries = ledger.entries,
                                         categories = ledger.categories,
                                         exchangeRates = ledger.exchangeRates,
                                         loanPeople = buildLoanPeople(ledger.loanContacts, ledger.loans),
+                                        balancesHidden = model.balancesHidden,
+                                        onRevealBalances = model::toggleBalancesHidden,
+                                        onSwitchEditorMode = { nextMode -> model.show(Editor(nextMode, form.account)) },
                                         busy = model.busy,
                                         error = model.error,
                                         dismiss = { model.show(null) },
                                         onSaveEntry = model::saveEntry,
                                         onSaveSplitTransaction = model::saveSplitTransaction,
+                                        onUpdateSplitTransaction = model::updateSplitTransaction,
                                         onDuplicateEntry = model::duplicateEntry,
                                         onSaveAsTemplate = model::saveTemplate,
                                         onDeleteEntry = model::deleteEntry,
@@ -1964,15 +2477,12 @@ class MainActivity : FragmentActivity() {
                                         onAddReceipt = model::addReceipt,
                                         onRemoveReceipt = model::removeReceipt,
                                         onSaveTransfer = model::saveTransfer,
-                                        onSaveSchedule = { account, isExpense, amountMinor, note, frequency, categoryId ->
-                                            val today = LocalDate.now()
-                                            val next = LedgerSchedules.nextDate(
-                                                CalendarDate(today.year, today.monthValue, today.dayOfMonth),
-                                                RecurrenceFrequency.valueOf(frequency),
-                                            ) ?: return@TransactionEditorSheet
+                                        onUpdateTransfer = model::updateTransfer,
+                                        onSaveSchedule = { account, isExpense, amountMinor, note, frequency, categoryId, next, minute, timing, movementsJson ->
                                             model.saveSchedule(LedgerScheduleEntity(
                                                 UUID.randomUUID().toString(), account.id, amountMinor, isExpense, note,
-                                                frequency, next.year, next.month, next.day, true, categoryId, today.dayOfMonth, "dayOfMonth",
+                                                frequency, next.year, next.monthValue, next.dayOfMonth, true, categoryId, next.dayOfMonth, "dayOfMonth",
+                                                minuteOfDay = minute, reminderTiming = timing, movementsJson = movementsJson,
                                             ))
                                         },
                                     )

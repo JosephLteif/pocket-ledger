@@ -101,10 +101,15 @@ fun StatementImportWizardSheet(
     }
 
     val currentTable = tables.getOrNull(selectedTableIndex)
-    val preview = remember(currentTable, mapping, selectedAccountId, defaultIsExpense, createMissingCategories, skipDuplicates, snapshot) {
+    val accountColumn = mapping[ImportColumnField.ACCOUNT]
+    var aliases by remember(currentTable, accountColumn) { mutableStateOf(emptyMap<String, String>()) }
+    val preview = remember(currentTable, mapping, aliases, selectedAccountId, defaultIsExpense, createMissingCategories, skipDuplicates, snapshot) {
         currentTable?.let {
             LedgerStatementImport.preparePreview(
-                table = it,
+                table = if (accountColumn == null || aliases.isEmpty()) it else it.copy(rows = it.rows.map { row ->
+                    val target = aliases[row.getOrNull(accountColumn)?.trim()]
+                    if (target == null) row else row.toMutableList().apply { this[accountColumn] = target }
+                }),
                 options = StatementImportOptions(
                     mapping = mapping,
                     defaultAccountId = selectedAccountId,
@@ -122,7 +127,7 @@ fun StatementImportWizardSheet(
 
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberExpandedSheetState(),
         containerColor = colors.background,
     ) {
         Column(
@@ -142,6 +147,33 @@ fun StatementImportWizardSheet(
             } else if (step == 0 || currentTable == null) {
                 StatementPickFileStep(busy = busy, onPick = { picker.launch(arrayOf("text/*", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "*/*")) })
             } else if (step == 1) {
+                if (accountColumn != null) {
+                    val names = remember(currentTable, accountColumn, activeAccounts) {
+                        currentTable.rows.asSequence().mapNotNull { it.getOrNull(accountColumn)?.trim() }
+                            .filter { name -> name.isNotEmpty() && activeAccounts.none { it.name.equals(name, true) } }
+                            .distinct().take(30).toList()
+                    }
+                    if (names.isNotEmpty()) {
+                        val sources = names.mapIndexed { i, name -> "$i: ${name.take(80)}" }
+                        val targets = activeAccounts.mapIndexed { i, acc -> "$i: ${acc.name} (${acc.currency})" }
+                        LocalSuggestion("Suggest account matches on device",
+                            "Match similar account names. Return only source index=target index, one pair per line. Skip uncertain matches. Sources $sources Targets $targets",
+                        ) { answer ->
+                            aliases = answer.lines().mapNotNull { line ->
+                                val pair = line.split('=')
+                                if (pair.size != 2) return@mapNotNull null
+                                val name = names.getOrNull(pair[0].trim().toIntOrNull() ?: -1) ?: return@mapNotNull null
+                                val target = activeAccounts.getOrNull(pair[1].trim().toIntOrNull() ?: -1) ?: return@mapNotNull null
+                                if (snapshot.accounts.count { it.name.equals(target.name, true) } != 1) return@mapNotNull null
+                                name to target.name
+                            }.toMap()
+                            aliases.isNotEmpty()
+                        }
+                        aliases.forEach { (name, target) ->
+                            TextButton(onClick = { aliases = aliases - name }) { Text("$name → $target · Remove") }
+                        }
+                    }
+                }
                 StatementMappingStep(
                     tables = tables,
                     selectedTableIndex = selectedTableIndex,

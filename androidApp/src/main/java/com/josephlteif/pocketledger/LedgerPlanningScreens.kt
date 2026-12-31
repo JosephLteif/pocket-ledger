@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,9 +17,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
@@ -32,6 +35,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,8 +55,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.josephlteif.pocketledger.shared.ExchangeRateSpec
 import com.josephlteif.pocketledger.shared.LedgerConversion
-import com.josephlteif.pocketledger.shared.LedgerMoney
 import com.josephlteif.pocketledger.shared.LedgerLoans
+import com.josephlteif.pocketledger.shared.BudgetSummaryMetrics
+import com.josephlteif.pocketledger.shared.LedgerSnapshotsEngine
 import com.josephlteif.pocketledger.shared.LedgerTotals
 import kotlin.math.max
 
@@ -77,6 +82,20 @@ data class BudgetUiItem(
     val rollover: Boolean,
     val isFrozenHistory: Boolean = false,
 )
+
+internal fun budgetSummaryMetricsForAndroid(
+    item: BudgetUiItem,
+    month: YearMonth,
+    today: LocalDate = LocalDate.now(),
+): BudgetSummaryMetrics {
+    val daysInMonth = month.lengthOfMonth().toLong()
+    val elapsedDay = when {
+        month.isAfter(YearMonth.from(today)) -> 1L
+        month.isBefore(YearMonth.from(today)) -> daysInMonth
+        else -> today.dayOfMonth.toLong()
+    }
+    return LedgerSnapshotsEngine.computeBudgetSummaryMetrics(item.spentMinor, item.limitMinor, elapsedDay, daysInMonth)
+}
 
 data class LoanUiItem(
     val id: String,
@@ -257,7 +276,9 @@ fun BudgetsScreen(
     onMonth: (YearMonth) -> Unit,
     onAdd: (String, String, Long, Int, Boolean) -> Unit,
     onDelete: (BudgetUiItem) -> Unit,
+    onViewTransactions: (categoryId: String) -> Unit = {},
 ) {
+    val colors = LocalLedgerColors.current
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<BudgetUiItem?>(null) }
     var deleteTarget by remember { mutableStateOf<BudgetUiItem?>(null) }
@@ -267,30 +288,94 @@ fun BudgetsScreen(
             list.sumOf { it.spentMinor } to list.sumOf { it.limitMinor }
         }
     }
-
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { onMonth(month.minusMonths(1)) }, enabled = month > earliestMonth) { Text("Previous") }
-            Text(month.format(DateTimeFormatter.ofPattern("MMMM yyyy")), color = LocalLedgerColors.current.textPrimary, fontWeight = FontWeight.SemiBold)
-            TextButton(onClick = { onMonth(month.plusMonths(1)) }, enabled = month < YearMonth.now()) { Text("Next") }
+    val categoryPathById = remember(categories) { categories.associate { it.id to it.path } }
+    // Group child budgets under their parent category (matching iOS IMG_1711 & IMG_1712)
+    val groupedBudgets = remember(items, categoryPathById) {
+        val groups = linkedMapOf<String, MutableList<Pair<BudgetUiItem, String>>>()
+        items.forEach { budget ->
+            val fullPath = categoryPathById[budget.categoryId].orEmpty().ifBlank { budget.categoryName }
+            val parts = fullPath.split(" / ")
+            if (parts.size >= 2) {
+                val parentKey = "${parts.first()}::${budget.currency}"
+                groups.getOrPut(parentKey) { mutableListOf() }.add(budget to parts.drop(1).joinToString(" / "))
+            } else {
+                groups.getOrPut("single::${budget.id}") { mutableListOf() }.add(budget to fullPath)
+            }
         }
-        if (current) {
-            PlanningHeaderRow("Budgets", "Monthly spending limits by category", "Add", { showAddDialog = true })
+        groups.values.toList()
+    }
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        LedgerMonthPillSwitcher(
+            label = month.format(DateTimeFormatter.ofPattern("MMMM yyyy")),
+            canPrevious = month > earliestMonth,
+            canNext = month < YearMonth.now(),
+            onPrevious = { onMonth(month.minusMonths(1)) },
+            onNext = { onMonth(month.plusMonths(1)) },
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "${items.size} ${if (items.size == 1) "budget" else "budgets"}",
+                color = colors.textSecondary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            if (current) {
+                TextButton(
+                    onClick = { showAddDialog = true },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(4.dp))
+                    Text("Add budget", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
         if (totalsByCurrency.isNotEmpty()) {
             LedgerCard {
-                Text("Monthly summary", color = LocalLedgerColors.current.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(6.dp))
                 totalsByCurrency.entries.forEachIndexed { idx, (cur, pair) ->
-                    if (idx > 0) HorizontalDivider(color = LocalLedgerColors.current.divider)
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(cur, color = LocalLedgerColors.current.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        TabularAmountText(
-                            "${formatCurrencyAmount(pair.first, cur, balancesHidden)} / ${formatCurrencyAmount(pair.second, cur, balancesHidden)}",
-                            if (pair.first > pair.second) LocalLedgerColors.current.expense else LocalLedgerColors.current.textPrimary,
+                    if (idx > 0) HorizontalDivider(color = colors.divider, modifier = Modifier.padding(vertical = 10.dp))
+                    val spent = pair.first
+                    val limit = pair.second
+                    val over = spent > limit
+                    val diff = kotlin.math.abs(limit - spent)
+                    val ratio = if (limit > 0L) (spent.toFloat() / limit.toFloat()).coerceIn(0f, 1f) else 0f
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+                            Column {
+                                Text("Spent / total budget", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text(cur, color = colors.textSecondary, fontSize = 12.sp)
+                            }
+                            TabularAmountText(
+                                "${formatCurrencyAmount(spent, cur, balancesHidden)} / ${formatCurrencyAmount(limit, cur, balancesHidden)}",
+                                if (over) colors.warning else colors.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { ratio },
+                            modifier = Modifier.fillMaxWidth().height(6.dp),
+                            color = if (over) colors.warning else colors.accent,
+                            trackColor = colors.surfaceElevated,
+                        )
+                        Text(
+                            if (over) "Over by ${formatCurrencyAmount(diff, cur, balancesHidden)}"
+                            else "Remaining ${formatCurrencyAmount(diff, cur, balancesHidden)}",
+                            color = if (over) colors.warning else colors.positive,
                             fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
+                }
+                if (!balancesHidden) {
+                    BudgetSummarySuggestion(items.joinToString("\n") {
+                        "${it.categoryName} · ${formatCurrencyAmount(it.spentMinor, it.currency)} spent of ${formatCurrencyAmount(it.limitMinor, it.currency)}"
+                    })
                 }
             }
         }
@@ -300,14 +385,54 @@ fun BudgetsScreen(
                 body = "Set a spending limit on any category to monitor progress.",
             )
         } else {
-            for (budget in items) {
-                BudgetCard(
-                    item = budget,
-                    balancesHidden = balancesHidden,
-                    current = current,
-                    onEdit = { editing = budget },
-                    onDelete = { deleteTarget = budget },
-                )
+            for (group in groupedBudgets) {
+                if (group.size == 1 && !categoryPathById[group.first().first.categoryId].orEmpty().contains(" / ")) {
+                    val (budget, displayName) = group.first()
+                    LedgerCard {
+                        BudgetItemBlock(
+                            item = budget,
+                            displayName = displayName,
+                            balancesHidden = balancesHidden,
+                            current = current,
+                            month = month,
+                            onViewTransactions = { onViewTransactions(budget.categoryId) },
+                            onEdit = { editing = budget },
+                            onDelete = { deleteTarget = budget },
+                        )
+                    }
+                } else {
+                    val firstPath = categoryPathById[group.first().first.categoryId].orEmpty()
+                    val parentName = firstPath.substringBefore(" / ", group.first().first.categoryName)
+                    val cur = group.first().first.currency
+                    val groupSpent = group.sumOf { it.first.spentMinor }
+                    LedgerCard {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(parentName, color = colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "${formatCurrencyAmount(groupSpent, cur, balancesHidden)} spent",
+                                color = colors.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        HorizontalDivider(color = colors.divider)
+                        group.forEachIndexed { idx, (budget, childName) ->
+                            if (idx > 0) HorizontalDivider(color = colors.divider, modifier = Modifier.padding(vertical = 8.dp))
+                            Spacer(Modifier.height(10.dp))
+                            BudgetItemBlock(
+                                item = budget,
+                                displayName = childName,
+                                balancesHidden = balancesHidden,
+                                current = current,
+                                month = month,
+                                onViewTransactions = { onViewTransactions(budget.categoryId) },
+                                onEdit = { editing = budget },
+                                onDelete = { deleteTarget = budget },
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -338,75 +463,104 @@ fun BudgetsScreen(
 }
 
 @Composable
-private fun BudgetCard(
+private fun BudgetItemBlock(
     item: BudgetUiItem,
+    displayName: String,
     balancesHidden: Boolean,
     current: Boolean,
+    month: YearMonth,
+    onViewTransactions: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val colors = LocalLedgerColors.current
-    val overBudget = item.spentMinor > item.limitMinor
-    val ratio = if (item.limitMinor > 0L) (item.spentMinor.toFloat() / item.limitMinor.toFloat()) else 0f
-    val progress = ratio.coerceIn(0f, 1f)
+    val metrics = budgetSummaryMetricsForAndroid(item, month)
+    val overBudget = metrics.isOverBudget
+    val progress = metrics.ratio.toFloat().coerceIn(0f, 1f)
     val barColor = when {
-        overBudget -> colors.expense
-        ratio >= 0.85f -> colors.warning
+        overBudget -> colors.warning
+        metrics.isProjectedOverBudget || metrics.isNearLimit -> colors.warning
         else -> colors.accent
     }
-    val remaining = item.limitMinor - item.spentMinor
+    val remaining = metrics.remainingMinorUnits
 
-    LedgerCard {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
-                Text(item.categoryName, color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(displayName, color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(item.currency, color = colors.textSecondary, fontSize = 12.sp)
             }
-            if (!item.isFrozenHistory) {
-                TextButton(onClick = onEdit) { Text("Edit limit") }
-            }
-            if (current) IconButton(onClick = onDelete) {
-                Icon(Icons.Filled.Delete, contentDescription = "Delete budget", tint = colors.textSecondary)
+            if (item.monthlyLimit != null) {
+                TabularAmountText(
+                    "${formatCurrencyAmount(item.spentMinor, item.currency, balancesHidden)} / ${formatCurrencyAmount(item.limitMinor, item.currency, balancesHidden)}",
+                    if (overBudget) colors.warning else colors.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
         if (item.monthlyLimit == null) {
             Text("Amount out of range", color = colors.expense)
-            return@LedgerCard
+            return
         }
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier.fillMaxWidth().height(6.dp),
+            color = barColor,
+            trackColor = colors.surfaceElevated,
+        )
+        Text(
+            if (overBudget) "Over by ${formatCurrencyAmount(kotlin.math.abs(remaining), item.currency, balancesHidden)}"
+            else "Remaining ${formatCurrencyAmount(remaining, item.currency, balancesHidden)}",
+            color = if (overBudget) colors.warning else colors.positive,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
         if (item.rollover) {
             val limit = formatCurrencyAmount(item.monthlyLimit, item.currency, balancesHidden)
             val carry = formatCurrencyAmount(item.limitMinor - item.monthlyLimit, item.currency, balancesHidden)
             Text("Limit $limit · Rollover $carry", color = colors.textSecondary, fontSize = 12.sp)
         }
-        if (current) {
-            val today = java.time.LocalDate.now()
-            val elapsed = today.dayOfMonth.coerceAtLeast(1)
-            val totalDays = today.lengthOfMonth()
-            val projected = (item.spentMinor * totalDays) / elapsed
-            val projectedOver = !overBudget && projected > item.limitMinor
-            Text(
-                "Projected ${formatCurrencyAmount(projected, item.currency, balancesHidden)} · ${totalDays - elapsed} days left",
-                color = if (projectedOver) colors.warning else colors.textSecondary,
-                fontSize = 11.sp,
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        LinearProgressIndicator(
-            progress = { progress },
-            modifier = Modifier.fillMaxWidth().height(8.dp),
-            color = barColor,
-            trackColor = colors.surfaceElevated,
-        )
-        Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            MetricColumn("Spent", formatCurrencyAmount(item.spentMinor, item.currency, balancesHidden), if (overBudget) colors.expense else colors.textPrimary)
-            MetricColumn("Available", formatCurrencyAmount(item.limitMinor, item.currency, balancesHidden), colors.textPrimary, Alignment.CenterHorizontally)
-            MetricColumn(
-                label = if (overBudget) "Over" else "Remaining",
-                value = formatCurrencyAmount(kotlin.math.abs(remaining), item.currency, balancesHidden),
-                valueColor = if (overBudget) colors.expense else colors.positive,
-                alignment = Alignment.End,
+            Text(
+                "Projected ${formatCurrencyAmount(metrics.projectedMinorUnits, item.currency, balancesHidden)}",
+                color = if (overBudget || metrics.isProjectedOverBudget) colors.warning else colors.textSecondary,
+                fontSize = 12.sp,
             )
+            Text("${metrics.daysLeft} days left", color = colors.textSecondary, fontSize = 12.sp)
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = colors.surfaceElevated,
+                border = BorderStroke(0.75.dp, colors.divider),
+                onClick = onViewTransactions,
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(16.dp))
+                    Text("View transactions", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (!item.isFrozenHistory) {
+                    TextButton(onClick = onEdit, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        Text("Edit", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+                if (current) {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Filled.Delete, contentDescription = "Delete budget", tint = colors.textSecondary, modifier = Modifier.size(19.dp))
+                    }
+                }
+            }
         }
     }
 }
@@ -425,9 +579,9 @@ private fun AddBudgetDialog(
     var currency by rememberSaveable { mutableStateOf(editing?.currency ?: SupportedCurrencies.first()) }
     var rollover by rememberSaveable { mutableStateOf(editing?.rollover ?: false) }
     var limitText by rememberSaveable(editing?.id) {
-        mutableStateOf(editing?.monthlyLimit?.let { formatAmount(it, editing.currency).replace(",", "") }.orEmpty())
+        mutableStateOf(editing?.monthlyLimit?.let { formatAmount(it, editing.currency) }.orEmpty())
     }
-    val parsedLimit = remember(limitText, currency) { LedgerMoney.parseMinorUnits(limitText, currency) }
+    val parsedLimit = remember(limitText, currency) { parseLocalizedMinor(limitText, currency) }
     val canSave = selectedCategoryId.isNotEmpty() && parsedLimit != null && parsedLimit > 0L
 
     AlertDialog(
@@ -559,7 +713,7 @@ private fun ConversionPreviewCard(rates: List<ExchangeRateUiItem>) {
                 (it.baseCurrency == toCurrency && it.quoteCurrency == fromCurrency)
         }?.let { ExchangeRateSpec(it.baseCurrency, it.quoteCurrency, it.rateText) }
     }
-    val inputMinor = remember(amountText, fromCurrency) { LedgerMoney.parseMinorUnits(amountText, fromCurrency) }
+    val inputMinor = remember(amountText, fromCurrency) { parseLocalizedMinor(amountText, fromCurrency) }
     val convertedMinor = remember(inputMinor, fromCurrency, toCurrency, matchingSpec) {
         inputMinor?.let { LedgerConversion.convertMinorUnits(it, fromCurrency, toCurrency, matchingSpec) }
     }

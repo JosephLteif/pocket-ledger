@@ -249,6 +249,10 @@ fun exportSnapshotAsV1Json(snapshot: LedgerSnapshot): String {
         JSONObject().put("baseCurrency", it.baseCurrency).put("quoteCurrency", it.quoteCurrency)
             .put("quoteUnitsPerBaseUnit", it.rateText.toBigDecimal()).put("rateText", it.rateText)
     }))
+    data.put("metalQuotes", JSONArray(snapshot.metalQuotes.map {
+        JSONObject().put("metal", it.metal).put("usdPricePerTroyOunce", it.usdPricePerTroyOunce.toBigDecimal())
+            .put("fetchedAt", it.fetchedAt.timestamp()).put("sourceName", it.sourceName)
+    }))
     val goals = data.byId("savingsGoals")
     data.put("savingsGoals", JSONArray(snapshot.savingsGoals.map { g ->
         goals.record(g.id).put("name", g.name).put("targetAmount", money(g.currency, g.targetMinor))
@@ -256,35 +260,113 @@ fun exportSnapshotAsV1Json(snapshot: LedgerSnapshot): String {
             .apply { if (g.targetDate != null) put("targetDate", g.targetDate.timestamp()) else remove("targetDate") }
     }))
 
-    fun draft(t: JSONObject, accountId: String, minor: Long, expense: Boolean, note: String, categoryId: String?): JSONObject {
-        val movement = (t.rows("outflows") + t.rows("inflows")).singleOrNull()
-            ?: JSONObject().put("id", UUID.randomUUID().toString())
+    fun reconcileForeignAmount(
+        newMinor: Long,
+        accountCurrency: String,
+        foreignCurrency: String,
+        rateJson: JSONObject?,
+    ): Long? {
+        val rate = rateJson?.rate() ?: return null
+        val converted = LedgerConversion.convertMinorUnits(newMinor, accountCurrency, foreignCurrency, rate) ?: return null
+        val roundTrip = LedgerConversion.convertMinorUnits(converted, foreignCurrency, accountCurrency, rate)
+        return converted.takeIf { roundTrip == newMinor }
+    }
+
+    fun updateDraftMovement(
+        movement: JSONObject,
+        accountId: String,
+        minor: Long,
+        categoryId: String?,
+        rateJson: JSONObject?,
+    ): Boolean {
         val currency = accounts.getValue(accountId).currency
-        val previous = movement.optJSONObject("money")
-        val kind = if (expense) "expense" else "income"
-        if (previous == null || movement.optString("accountID") != accountId || t.optString("kind") != kind ||
-            LedgerConversion.convertMinorUnits(previous.getLong("minorUnits"), previous.getString("currency"),
-                currency, t.optJSONObject("exchangeRate")?.rate()) != minor) {
-            movement.put("accountID", accountId).put("money", money(currency, minor))
-            t.remove("amountDue")
-            t.remove("changeAdjustment")
+        val old = movement.optJSONObject("money")
+        val sameAccount = movement.optString("accountID") == accountId
+        val oldMatches = old != null && sameAccount &&
+            LedgerConversion.convertMinorUnits(old.getLong("minorUnits"), old.getString("currency"), currency, rateJson?.rate()) == minor
+        movement.put("accountID", accountId).put("categoryID", categoryId)
+        if (oldMatches) return false
+        val foreignCur = old?.optString("currency")?.takeIf { it.isNotEmpty() && it != currency }
+        val reconciled = if (sameAccount && foreignCur != null) reconcileForeignAmount(minor, currency, foreignCur, rateJson) else null
+        if (reconciled != null && foreignCur != null) {
+            movement.put("money", money(foreignCur, reconciled))
+        } else {
+            movement.put("money", money(currency, minor))
+        }
+        return true
+    }
+
+    fun cleanupDraftMetadata(t: JSONObject, kindChanged: Boolean, anyLegChanged: Boolean, singleForeignTotal: JSONObject?) {
+        val rateJson = t.optJSONObject("exchangeRate")
+        val allMovements = t.rows("outflows") + t.rows("inflows")
+        val hasForeignMovement = allMovements.any { m ->
+            val accCur = accounts[m.optString("accountID")]?.currency
+            val mCur = m.optJSONObject("money")?.optString("currency")
+            accCur != null && mCur != null && accCur != mCur
+        }
+        val transferCrossCurrency = t.optString("kind") == "transfer" &&
+            allMovements.mapNotNull { it.optJSONObject("money")?.optString("currency") }.toSet().size > 1
+        if (rateJson != null && !hasForeignMovement && !transferCrossCurrency) {
             t.remove("exchangeRate")
         }
-        movement.put("categoryID", categoryId)
-        return t.put("note", note).put("kind", kind).put("categoryID", categoryId)
+        if (kindChanged) {
+            t.remove("amountDue")
+            t.remove("changeAdjustment")
+        } else if (anyLegChanged) {
+            val due = t.optJSONObject("amountDue")
+            if (due != null && singleForeignTotal != null && due.optString("currency") == singleForeignTotal.optString("currency")) {
+                t.put("amountDue", singleForeignTotal)
+            } else if (due != null && !hasForeignMovement) {
+                t.remove("amountDue")
+                t.remove("changeAdjustment")
+            }
+        }
+    }
+
+    fun draft(t: JSONObject, accountId: String, minor: Long, expense: Boolean, note: String, categoryId: String?, json: String?): JSONObject {
+        val rateJson = t.optJSONObject("exchangeRate")
+        if (json != null) {
+            val extra = json.extraMovements()
+            val transfer = extra.first().transfer
+            val all = listOf(DraftMovement(accountId, minor, expense, categoryId, transfer)) + extra
+            val kind = if (transfer) "transfer" else if (expense) "expense" else "income"
+            val kindChanged = t.has("kind") && t.optString("kind") != kind
+            var anyLegChanged = false
+            for ((side, outgoing) in listOf("outflows" to true, "inflows" to false)) {
+                val previous = t.rows(side)
+                val legs = all.filter { it.isExpense == outgoing }
+                if (legs.size != previous.size) anyLegChanged = true
+                val result = JSONArray()
+                for ((index, leg) in legs.withIndex()) {
+                    val movement = previous.getOrNull(index) ?: JSONObject().put("id", UUID.randomUUID().toString())
+                    if (updateDraftMovement(movement, leg.accountId, leg.amountMinor, leg.categoryId, rateJson)) {
+                        anyLegChanged = true
+                    }
+                    result.put(movement)
+                }
+                t.put(side, result)
+            }
+            t.put("note", note).put("kind", kind).put("categoryID", categoryId)
+            cleanupDraftMetadata(t, kindChanged, anyLegChanged, null)
+            return t
+        }
+        val movement = (t.rows("outflows") + t.rows("inflows")).singleOrNull()
+            ?: JSONObject().put("id", UUID.randomUUID().toString())
+        val kind = if (expense) "expense" else "income"
+        val kindChanged = t.has("kind") && t.optString("kind") != kind
+        val legChanged = updateDraftMovement(movement, accountId, minor, categoryId, rateJson)
+        t.put("note", note).put("kind", kind).put("categoryID", categoryId)
             .put("outflows", if (expense) JSONArray().put(movement) else JSONArray())
             .put("inflows", if (expense) JSONArray() else JSONArray().put(movement))
+        val singleMoney = movement.optJSONObject("money")
+        cleanupDraftMetadata(t, kindChanged, legChanged, singleMoney)
+        return t
     }
     val schedules = data.byId("scheduledTransactions")
     data.put("scheduledTransactions", JSONArray(snapshot.schedules.map { s ->
-        val t = draft(schedules.record(s.id), s.accountId, s.amountMinor, s.isExpense, s.note, s.categoryId)
-        val date = LocalDate.of(s.nextYear, s.nextMonth, s.nextDay)
-        val previous = if (t.isNull("nextRunDate")) null else
-            Instant.parse(t.getString("nextRunDate")).atZone(ZoneId.systemDefault())
-        if (previous?.toLocalDate() != date || t.optString("frequency") != s.frequency.lowercase()) {
-            val shifted = previous?.with(date)?.toInstant()?.toString() ?: date.timestamp()
-            t.put("nextRunDate", shifted)
-        }
+        val t = draft(schedules.record(s.id), s.accountId, s.amountMinor, s.isExpense, s.note, s.categoryId, s.movementsJson)
+        t.put("nextRunDate", s.nextRunInstant().toString())
+        if (s.reminderTiming == null) t.remove("reminderTiming") else t.put("reminderTiming", s.reminderTiming)
         t.put("recurrenceDay", s.monthlyDay ?: s.nextDay)
             .put("monthlyRule", s.monthlyRule ?: "dayOfMonth")
             .put("frequency", s.frequency.lowercase()).put("isEnabled", s.isEnabled)
@@ -295,7 +377,7 @@ fun exportSnapshotAsV1Json(snapshot: LedgerSnapshot): String {
     }))
     val templates = data.byId("templates")
     data.put("templates", JSONArray(snapshot.templates.map {
-        draft(templates.record(it.id), it.accountId, it.amountMinor, it.isExpense, it.note, it.categoryId).put("name", it.name)
+        draft(templates.record(it.id), it.accountId, it.amountMinor, it.isExpense, it.note, it.categoryId, it.movementsJson).put("name", it.name)
     }))
     val attachments = data.byId("attachments")
     data.put("attachments", JSONArray(snapshot.receipts.map { r ->

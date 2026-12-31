@@ -31,33 +31,33 @@ data class PocketLedgerColors(
 )
 
 private val LightLedgerColors = PocketLedgerColors(
-    background = Color(0xFFF5F0E6),
-    surface = Color(0xFFFFFCF7),
-    surfaceElevated = Color(0xFFECE4D6),
-    divider = Color(0x1C514737),
-    textPrimary = Color(0xF0273029),
-    textSecondary = Color(0x9E5C675D),
-    textTertiary = Color(0x735C675D),
-    accent = Color(0xFF356B52),
-    income = Color(0xFF1D6FA8),
-    positive = Color(0xFF247A47),
+    background = Color(0xFFF6EFE5),
+    surface = Color(0xFFFFFBF6),
+    surfaceElevated = Color(0xFFEDE1D4),
+    divider = Color(0x1C50372A),
+    textPrimary = Color(0xF0312720),
+    textSecondary = Color(0x9E725C51),
+    textTertiary = Color(0x66927A6E),
+    accent = Color(0xFFA35438),
+    income = Color(0xFF1C6FAE),
+    positive = Color(0xFF2E8B57),
     expense = Color(0xFFB64D42),
-    warning = Color(0xFFA86615),
+    warning = Color(0xFFB06A00),
 )
 
 private val DarkLedgerColors = PocketLedgerColors(
-    background = Color(0xFF111A15),
-    surface = Color(0xFF1A251E),
-    surfaceElevated = Color(0xFF26352B),
+    background = Color(0xFF1B1714),
+    surface = Color(0xFF29211C),
+    surfaceElevated = Color(0xFF392B23),
     divider = Color(0x1CFFFFFF),
     textPrimary = Color(0xF0FFFFFF),
     textSecondary = Color(0x9EFFFFFF),
-    textTertiary = Color(0x6EFFFFFF),
-    accent = Color(0xFF7CC69B),
-    income = Color(0xFF71B3EE),
-    positive = Color(0xFF6DD08D),
-    expense = Color(0xFFE07A70),
-    warning = Color(0xFFE8B55C),
+    textTertiary = Color(0x66FFFFFF),
+    accent = Color(0xFFE49A78),
+    income = Color(0xFF86B8FF),
+    positive = Color(0xFF9EDC83),
+    expense = Color(0xFFE87A6D),
+    warning = Color(0xFFFFD079),
 )
 
 val LocalLedgerColors = staticCompositionLocalOf { LightLedgerColors }
@@ -76,7 +76,7 @@ fun PocketLedgerTheme(
     val scheme = if (isDark) {
         darkColorScheme(
             primary = palette.accent,
-            onPrimary = Color(0xFF0E1D15),
+            onPrimary = Color(0xFF1B1714),
             background = palette.background,
             surface = palette.surface,
             surfaceVariant = palette.surfaceElevated,

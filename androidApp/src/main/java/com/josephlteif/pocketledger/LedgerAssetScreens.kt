@@ -52,7 +52,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.josephlteif.pocketledger.shared.LedgerMoney
 import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
@@ -565,13 +564,13 @@ private fun MetalPurchaseEditorSheet(
     val qtyDec = quantity.replace(sep, '.').toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
     val weightDec = weightPerItem.replace(sep, '.').toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
     val finenessDec = fineness.replace(sep, '.').toBigDecimalOrNull()?.takeIf { it.signum() > 0 && it <= BigDecimal(1000) }
-    val costMinor = LedgerMoney.parseMinorUnits(costText.replace(sep, '.'), account.currency)?.takeIf { it > 0L }
+    val costMinor = parseLocalizedMinor(costText, account.currency, sep)?.takeIf { it > 0L }
     val canSave = qtyDec != null && weightDec != null && finenessDec != null && costMinor != null &&
         (historical || fundingAccountId != null)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberExpandedSheetState(),
         containerColor = colors.background,
     ) {
         Column(
@@ -749,7 +748,7 @@ private fun MetalPricingEditorSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberExpandedSheetState(),
         containerColor = colors.background,
     ) {
         Column(
@@ -873,7 +872,7 @@ private fun MetalPurchaseDetailSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberExpandedSheetState(),
         containerColor = colors.background,
     ) {
         Column(
@@ -941,7 +940,7 @@ private fun MetalPurchaseDetailSheet(
         var destId by remember { mutableStateOf(cashAccounts.first().id) }
         var saleDate by remember { mutableStateOf(LocalDate.now()) }
         val wDec = if (sellAll) remWeight else weightText.replace(sep, '.').toBigDecimalOrNull()?.takeIf { it.signum() > 0 && it <= remWeight }
-        val procMinor = LedgerMoney.parseMinorUnits(proceedsText.replace(sep, '.'), account.currency)?.takeIf { it > 0L }
+        val procMinor = parseLocalizedMinor(proceedsText, account.currency, sep)?.takeIf { it > 0L }
 
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showSaleDialog = false },
@@ -1012,12 +1011,12 @@ private fun UpdateInvestmentPnLSheet(
         mutableStateOf(if (currentUnrealized == 0L) "" else formatAmount(abs(currentUnrealized), currency).replace(",", ""))
     }
     var date by remember { mutableStateOf(LocalDate.now()) }
-    val parsed = if (amountText.isBlank()) 0L else LedgerMoney.parseMinorUnits(amountText.replace(sep, '.'), currency)
+    val parsed = if (amountText.isBlank()) 0L else parseLocalizedMinor(amountText, currency, sep)
     val valid = parsed != null && parsed >= 0L
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberExpandedSheetState(),
         containerColor = colors.background,
     ) {
         Column(
@@ -1077,12 +1076,12 @@ private fun RealizeInvestmentPnLSheet(
     val maxAbs = abs(currentUnrealized)
     var amountText by rememberSaveable { mutableStateOf("") }
     var date by remember { mutableStateOf(LocalDate.now()) }
-    val parsed = LedgerMoney.parseMinorUnits(amountText.replace(sep, '.'), currency)
+    val parsed = parseLocalizedMinor(amountText, currency, sep)
     val valid = parsed != null && parsed in 1L..maxAbs
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberExpandedSheetState(),
         containerColor = colors.background,
     ) {
         Column(
@@ -1136,12 +1135,12 @@ private fun UpdateOtherAssetValueSheet(
     val sep = DecimalFormatSymbols.getInstance().decimalSeparator
     var estText by rememberSaveable { mutableStateOf(formatAmount(currentValuation, currency).replace(",", "")) }
     var date by remember { mutableStateOf(LocalDate.now()) }
-    val estMinor = LedgerMoney.parseMinorUnits(estText.replace(sep, '.'), currency)
+    val estMinor = parseLocalizedMinor(estText, currency, sep)
     val delta = estMinor?.let { it - recordedCost }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberExpandedSheetState(),
         containerColor = colors.background,
     ) {
         Column(
@@ -1194,11 +1193,11 @@ private fun OtherAssetSaleSheet(
     var destId by rememberSaveable { mutableStateOf(cashAccounts.first().id) }
     var date by remember { mutableStateOf(LocalDate.now()) }
     val pct = pctText.replace(sep, '.').toBigDecimalOrNull()?.takeIf { it.signum() > 0 && it <= BigDecimal(100) }
-    val procMinor = LedgerMoney.parseMinorUnits(proceedsText.replace(sep, '.'), account.currency)?.takeIf { it > 0L }
+    val procMinor = parseLocalizedMinor(proceedsText, account.currency, sep)?.takeIf { it > 0L }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberExpandedSheetState(),
         containerColor = colors.background,
     ) {
         Column(

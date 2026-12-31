@@ -21,7 +21,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.josephlteif.pocketledger.shared.LedgerConversion
-import com.josephlteif.pocketledger.shared.LedgerMoney
 import java.math.BigDecimal
 import java.util.UUID
 
@@ -97,7 +96,7 @@ fun AssetTradeActions(asset: LedgerAccount, accounts: List<LedgerAccount>, basis
     var cashId by rememberSaveable(asset.id) { mutableStateOf(cash.first().id) }
     var amount by rememberSaveable(asset.id) { mutableStateOf("") }
     var quantity by rememberSaveable(asset.id) { mutableStateOf("") }
-    val minor = LedgerMoney.parseMinorUnits(amount.replace(',', '.'), asset.currency)
+    val minor = parseLocalizedMinor(amount, asset.currency)
     val qty = tradeQuantity(quantity.replace(',', '.'))
     val valid = qty != null && (!selling || qty <= (asset.metalQuantity?.toBigDecimalOrNull() ?: BigDecimal.ZERO))
     AlertDialog(

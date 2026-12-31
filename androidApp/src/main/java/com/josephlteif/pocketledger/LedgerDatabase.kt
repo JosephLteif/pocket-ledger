@@ -12,11 +12,13 @@ import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import androidx.room.Update
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.josephlteif.pocketledger.shared.BalanceMovement
 import com.josephlteif.pocketledger.shared.LedgerBalances
+import kotlinx.coroutines.flow.Flow
 
 @Entity
 data class LedgerAccount(
@@ -190,6 +192,9 @@ data class LedgerScheduleEntity(
     val monthlyRule: String? = null,
     val lastRunDate: Long? = null,
     val lastSkippedDate: Long? = null,
+    val movementsJson: String? = null,
+    @ColumnInfo(defaultValue = "0") val minuteOfDay: Int = 0,
+    val reminderTiming: String? = null,
 )
 
 @Entity
@@ -201,6 +206,7 @@ data class LedgerTemplateEntity(
     val isExpense: Boolean,
     val note: String,
     val categoryId: String? = null,
+    val movementsJson: String? = null,
 )
 
 @Entity
@@ -263,6 +269,14 @@ data class LedgerMetalPriceEntity(
     val manualPricePerGram: String? = null,
     val asOf: Long? = null,
     @ColumnInfo(defaultValue = "0") val autoConsent: Boolean = false,
+)
+
+@Entity
+data class LedgerMetalQuoteEntity(
+    @PrimaryKey val metal: String,
+    val usdPricePerTroyOunce: String,
+    val fetchedAt: Long,
+    @ColumnInfo(defaultValue = "'gold-api.com'") val sourceName: String = "gold-api.com",
 )
 
 @Entity(
@@ -334,6 +348,15 @@ interface LedgerDao {
     @Query("SELECT * FROM LedgerMetalPriceEntity")
     suspend fun metalPrices(): List<LedgerMetalPriceEntity>
 
+    @Query("SELECT * FROM LedgerMetalQuoteEntity ORDER BY metal")
+    fun metalQuotesFlow(): Flow<List<LedgerMetalQuoteEntity>>
+
+    @Query("SELECT * FROM LedgerMetalQuoteEntity ORDER BY metal")
+    suspend fun metalQuotes(): List<LedgerMetalQuoteEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(quote: LedgerMetalQuoteEntity)
+
     @Query("SELECT * FROM LedgerInvestmentEntryEntity ORDER BY date ASC, enteredAt ASC, rowid ASC")
     suspend fun investmentEntries(): List<LedgerInvestmentEntryEntity>
 
@@ -364,10 +387,25 @@ interface LedgerDao {
     @Query("SELECT * FROM LedgerReceiptEntity")
     suspend fun receipts(): List<LedgerReceiptEntity>
     @Insert suspend fun insert(receipt: LedgerReceiptEntity)
+    @Update suspend fun update(receipt: LedgerReceiptEntity)
     @Delete suspend fun delete(receipt: LedgerReceiptEntity)
 
-    @Query("SELECT * FROM LedgerArchiveEntity WHERE id = 1")
-    suspend fun archive(): LedgerArchiveEntity?
+    @Query("SELECT substr(json, :start, 262144) FROM LedgerArchiveEntity WHERE id = 1")
+    suspend fun archivePart(start: Int): String?
+
+    // A complete backup can exceed Android's SQLite cursor window. SQLite counts code points.
+    @Transaction
+    suspend fun archive(): LedgerArchiveEntity? {
+        val json = StringBuilder()
+        var start = 1
+        while (true) {
+            val part = archivePart(start) ?: return null
+            json.append(part)
+            val count = part.codePointCount(0, part.length)
+            if (count < 262144) return LedgerArchiveEntity(json = json.toString())
+            start += count
+        }
+    }
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insert(archive: LedgerArchiveEntity)
 
     @Insert suspend fun insert(budget: LedgerBudgetEntity)
@@ -417,6 +455,7 @@ interface LedgerDao {
     @Query("DELETE FROM LedgerMetalSaleEntity") suspend fun clearMetalSales()
     @Query("DELETE FROM LedgerMetalPurchaseEntity") suspend fun clearMetalPurchases()
     @Query("DELETE FROM LedgerMetalPriceEntity") suspend fun clearMetalPrices()
+    @Query("DELETE FROM LedgerMetalQuoteEntity") suspend fun clearMetalQuotes()
     @Query("DELETE FROM LedgerInvestmentEntryEntity") suspend fun clearInvestmentEntries()
 
     @Query("DELETE FROM LedgerAccount") suspend fun clearAccounts()
@@ -456,9 +495,10 @@ interface LedgerDao {
         LedgerMetalPurchaseEntity::class,
         LedgerMetalSaleEntity::class,
         LedgerMetalPriceEntity::class,
+        LedgerMetalQuoteEntity::class,
         LedgerInvestmentEntryEntity::class,
     ],
-    version = 8,
+    version = 10,
 )
 abstract class LedgerDatabase : RoomDatabase() {
     abstract fun ledger(): LedgerDao
@@ -660,6 +700,24 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
     }
 }
 
+val MIGRATION_8_9 = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS `LedgerMetalQuoteEntity` (
+            `metal` TEXT NOT NULL, `usdPricePerTroyOunce` TEXT NOT NULL, `fetchedAt` INTEGER NOT NULL,
+            `sourceName` TEXT NOT NULL DEFAULT 'gold-api.com', PRIMARY KEY(`metal`))""")
+    }
+}
+
+val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE LedgerScheduleEntity ADD COLUMN movementsJson TEXT")
+        db.execSQL("ALTER TABLE LedgerScheduleEntity ADD COLUMN minuteOfDay INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE LedgerScheduleEntity ADD COLUMN reminderTiming TEXT")
+        db.execSQL("ALTER TABLE LedgerTemplateEntity ADD COLUMN movementsJson TEXT")
+        backfillScheduleTimes(db)
+    }
+}
+
 data class LedgerSnapshot(
     val accounts: List<LedgerAccount>,
     val entries: List<LedgerEntry>,
@@ -680,6 +738,7 @@ data class LedgerSnapshot(
     val metalSales: List<LedgerMetalSaleEntity> = emptyList(),
     val metalPrices: List<LedgerMetalPriceEntity> = emptyList(),
     val investmentEntries: List<LedgerInvestmentEntryEntity> = emptyList(),
+    val metalQuotes: List<LedgerMetalQuoteEntity> = emptyList(),
 ) {
     val balances = LedgerBalances.calculate(
         accounts.associate { it.id to it.openingMinor },

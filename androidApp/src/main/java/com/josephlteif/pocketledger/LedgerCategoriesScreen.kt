@@ -61,6 +61,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.josephlteif.pocketledger.shared.CategoryNode
 import com.josephlteif.pocketledger.shared.LedgerCategories
+import com.josephlteif.pocketledger.shared.LedgerCategoryPickerSection
+import com.josephlteif.pocketledger.shared.LedgerPresentation
 
 private val CategoryIconPresets: List<Pair<String, String>> = listOf(
     "tag" to "🏷️",
@@ -94,6 +96,14 @@ fun categoryIconGlyph(systemImage: String, name: String): String {
     return CategoryIconPresets.firstOrNull { it.first == systemImage }?.second ?: "🏷️"
 }
 
+internal fun categoryPickerSectionsForAndroid(categories: List<LedgerCategoryEntity>): List<LedgerCategoryPickerSection> =
+    LedgerPresentation.buildCategoryPickerSections(categories.map {
+        CategoryNode(it.id, it.name, it.parentId, it.includeInTotals, it.isArchived)
+    })
+
+internal fun categoryBreadcrumbForAndroid(categoryId: String, categoriesById: Map<String, CategoryNode>): String? =
+    LedgerPresentation.categoryBreadcrumb(categoryId, categoriesById)
+
 @Composable
 fun CategoriesMainScreen(
     categories: List<LedgerCategoryEntity>,
@@ -112,13 +122,23 @@ fun CategoriesMainScreen(
     val archived = remember(categories) { categories.filter { it.isArchived } }
     val activeIds = remember(active) { active.map { it.id }.toSet() }
     val drillParent = drillParentId?.let { id -> active.firstOrNull { it.id == id } }
-
-    val displayed = remember(active, drillParent, activeIds) {
-        if (drillParent == null) {
-            active.filter { it.parentId == null || it.parentId !in activeIds }.sortedBy { it.name.lowercase() }
-        } else {
-            active.filter { it.parentId == drillParent.id }.sortedBy { it.name.lowercase() }
+    androidx.activity.compose.BackHandler(enabled = drillParent != null) {
+        drillParentId = drillParent?.parentId?.takeIf { it in activeIds }
+    }
+    val editingCategoryId = editingCategory?.id
+    val activeById = remember(active) { active.associateBy { it.id } }
+    val pickerSections = remember(active) { categoryPickerSectionsForAndroid(active) }
+    val parentOptions = remember(active, categoryNodes, editingCategoryId) {
+        active.filter { category ->
+            category.id != editingCategoryId &&
+                (editingCategoryId == null || !LedgerCategories.matches(category.id, editingCategoryId, categoryNodes))
         }
+    }
+
+    val displayed = remember(pickerSections, drillParent, activeById) {
+        val orderedIds = if (drillParent == null) pickerSections.mapNotNull { it.entries.firstOrNull()?.categoryId }
+        else pickerSections.flatMap { it.entries }.filter { activeById[it.categoryId]?.parentId == drillParent.id }.map { it.categoryId }
+        orderedIds.mapNotNull(activeById::get)
     }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -129,8 +149,9 @@ fun CategoriesMainScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
                     }
                     Column {
-                        Text(drillParent.name, color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Text("Subcategories in ${drillParent.name}", color = colors.textSecondary, fontSize = 12.sp)
+                        val breadcrumb = categoryBreadcrumbForAndroid(drillParent.id, categoryNodes)
+                        Text(listOfNotNull(breadcrumb, drillParent.name).joinToString(" › "), color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text("Subcategories", color = colors.textSecondary, fontSize = 12.sp)
                     }
                 }
                 Button(
@@ -194,7 +215,7 @@ fun CategoriesMainScreen(
                             Text(categoryIconGlyph(cat.systemImage, cat.name), modifier = Modifier.padding(8.dp), fontSize = 15.sp)
                         }
                         Text(
-                            LedgerCategories.path(cat.id, categoryNodes) ?: cat.name,
+                            listOfNotNull(categoryBreadcrumbForAndroid(cat.id, categoryNodes), cat.name).joinToString(" › "),
                             color = colors.textSecondary,
                             fontSize = 14.sp,
                             modifier = Modifier.weight(1f),
@@ -214,7 +235,8 @@ fun CategoriesMainScreen(
         CategoryEditorSheet(
             existing = editingCategory,
             defaultParentId = editingCategory?.parentId ?: drillParent?.id,
-            rootCategories = active.filter { it.parentId == null && it.id != editingCategory?.id },
+            parentCategories = parentOptions,
+            categoryNodes = categoryNodes,
             onDismiss = { showEditor = false; editingCategory = null },
             onSave = { name, parentId, include, icon ->
                 onSaveCategory(editingCategory?.id, name, parentId, include, icon)
@@ -264,10 +286,10 @@ private fun CategoryGridTile(
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
-                Surface(shape = CircleShape, color = colors.accent.copy(alpha = 0.12f)) {
+                Surface(shape = RoundedCornerShape(12.dp), color = colors.surfaceElevated) {
                     Text(
                         categoryIconGlyph(category.systemImage, category.name),
-                        modifier = Modifier.padding(8.dp),
+                        modifier = Modifier.padding(9.dp),
                         fontSize = 18.sp,
                     )
                 }
@@ -319,7 +341,8 @@ private fun CategoryGridTile(
 private fun CategoryEditorSheet(
     existing: LedgerCategoryEntity?,
     defaultParentId: String?,
-    rootCategories: List<LedgerCategoryEntity>,
+    parentCategories: List<LedgerCategoryEntity>,
+    categoryNodes: Map<String, CategoryNode>,
     onDismiss: () -> Unit,
     onSave: (name: String, parentId: String?, includeInTotals: Boolean, systemImage: String) -> Unit,
 ) {
@@ -332,7 +355,7 @@ private fun CategoryEditorSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberExpandedSheetState(),
         containerColor = colors.background,
     ) {
         Column(
@@ -375,7 +398,13 @@ private fun CategoryEditorSheet(
                 )
                 Spacer(Modifier.height(10.dp))
                 var parentExpanded by remember { mutableStateOf(false) }
-                val parentLabel = parentId?.let { id -> rootCategories.firstOrNull { it.id == id }?.name } ?: "Top-level category"
+                val parentById = remember(parentCategories) { parentCategories.associateBy { it.id } }
+                val parentLabel = parentId?.let { id ->
+                    parentById[id]?.let { parent ->
+                        listOfNotNull(categoryBreadcrumbForAndroid(parent.id, categoryNodes), parent.name).joinToString(" › ")
+                    }
+                } ?: "Top-level category"
+                val parentSections = remember(parentCategories) { categoryPickerSectionsForAndroid(parentCategories) }
                 ExposedDropdownMenuBox(expanded = parentExpanded, onExpandedChange = { parentExpanded = it }) {
                     OutlinedTextField(
                         value = parentLabel,
@@ -387,8 +416,17 @@ private fun CategoryEditorSheet(
                     )
                     ExposedDropdownMenu(expanded = parentExpanded, onDismissRequest = { parentExpanded = false }) {
                         DropdownMenuItem(text = { Text("Top-level category") }, onClick = { parentId = null; parentExpanded = false })
-                        rootCategories.forEach { root ->
-                            DropdownMenuItem(text = { Text(root.name) }, onClick = { parentId = root.id; parentExpanded = false })
+                        parentSections.forEach { section ->
+                            Text(section.title, color = colors.textSecondary, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                            section.entries.forEach { entry ->
+                                parentById[entry.categoryId]?.let { parent ->
+                                    val breadcrumb = categoryBreadcrumbForAndroid(parent.id, categoryNodes)
+                                    DropdownMenuItem(
+                                        text = { Text(listOfNotNull(breadcrumb, parent.name).joinToString(" › ")) },
+                                        onClick = { parentId = parent.id; parentExpanded = false },
+                                    )
+                                }
+                            }
                         }
                     }
                 }

@@ -13,18 +13,36 @@ data class BillLineItem(
     val quantity: Int = 1,
     val unitPriceText: String = "",
     val lineTotalText: String = "",
+    val lineTotalOverrideText: String? = null,
     val isSelected: Boolean = true,
 ) {
     fun totalMinor(currency: String): Long? = SharedBillParser.calculateLineTotal(
-        quantity = quantity,
+        quantity = quantity.coerceAtLeast(1),
         unitPriceMinorUnits = LedgerMoney.parseMinorUnits(normalizeNumber(unitPriceText), currency),
         lineTotalMinorUnits = LedgerMoney.parseMinorUnits(normalizeNumber(lineTotalText), currency),
-        lineTotalOverrideMinorUnits = null,
-        preferLineTotal = false,
+        lineTotalOverrideMinorUnits = lineTotalOverrideText?.let { parseLocalizedMinor(it, currency) },
+        preferLineTotal = lineTotalOverrideText != null,
     )
 
     private fun normalizeNumber(raw: String): String =
         raw.trim().replace(",", "").replace(" ", "")
+}
+
+internal fun resolveBillTotalMinor(
+    billTotalOverrideText: String?,
+    hasPrintedTotal: Boolean,
+    printedTotalMinor: Long?,
+    selectedItemsTotalMinor: Long,
+    currency: String,
+): Long? {
+    if (billTotalOverrideText != null) {
+        val parsed = parseLocalizedMinor(billTotalOverrideText, currency)
+        return parsed?.takeIf { it > 0L }
+    }
+    if (hasPrintedTotal && printedTotalMinor != null && printedTotalMinor > 0L) {
+        return printedTotalMinor
+    }
+    return selectedItemsTotalMinor.takeIf { it > 0L }
 }
 
 object LedgerBillParser {

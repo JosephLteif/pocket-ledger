@@ -836,12 +836,7 @@ final class LedgerStore: ObservableObject {
             lastActionStatus = "Choose a settlement date through today."
             return false
         }
-        let netBalance = orderedLoans.reduce(Int64.zero) { total, loan in
-            total + (loan.direction == .lent ? loan.outstandingAmount.minorUnits : -loan.outstandingAmount.minorUnits)
-        }
-        let settlementAmount = accountSplits.reduce(Int64.zero) { $0 + $1.money.minorUnits }
-        guard netBalance != 0,
-              !accountSplits.isEmpty,
+        guard !accountSplits.isEmpty,
               accountSplits.allSatisfy({ split in
                   split.money.currency == firstLoan.currency
                       && split.money.minorUnits > 0
@@ -852,119 +847,97 @@ final class LedgerStore: ObservableObject {
                               && account.currency == firstLoan.currency
                               && (account.type == .cash || account.type == .bankAccount)
                       })
-              }),
-              settlementAmount <= abs(netBalance) else {
+              }) else {
             lastActionStatus = "Split a positive amount across cash or bank accounts in \(firstLoan.currency.rawValue), up to the net balance."
             return false
         }
 
-        let lentLoans = orderedLoans.filter { $0.direction == .lent }
-        let borrowedLoans = orderedLoans.filter { $0.direction == .borrowed }
-        var lentIndex = 0
-        var borrowedIndex = 0
-        var lentRemaining = lentLoans.first?.outstandingAmount.minorUnits ?? 0
-        var borrowedRemaining = borrowedLoans.first?.outstandingAmount.minorUnits ?? 0
-        var offsetRemaining = min(
-            lentLoans.reduce(Int64.zero) { $0 + $1.outstandingAmount.minorUnits },
-            borrowedLoans.reduce(Int64.zero) { $0 + $1.outstandingAmount.minorUnits }
+        let planInputs = orderedLoans.map { loan in
+            SettlementLoanInput(
+                id: loan.id.uuidString,
+                isLent: loan.direction == .lent,
+                outstandingMinorUnits: loan.outstandingAmount.minorUnits,
+                startedAtDayEpochSeconds: Int64(calendar.startOfDay(for: loan.startedAt).timeIntervalSince1970)
+            )
+        }
+        let splitInputs = accountSplits.map {
+            SettlementSplitInput(accountId: $0.accountID.uuidString, minorUnits: $0.money.minorUnits)
+        }
+        let plan = LedgerLoanOperations.shared.planPersonSettlement(
+            orderedLoans: planInputs,
+            splits: splitInputs,
+            settlementDayEpochSeconds: Int64(settlementDay.timeIntervalSince1970)
         )
+        if let error = plan.error {
+            switch error {
+            case .zeroNetBalance, .invalidSplitAmount:
+                lastActionStatus = "Split a positive amount across cash or bank accounts in \(firstLoan.currency.rawValue), up to the net balance."
+            case .offsetBeforeLoanStart:
+                lastActionStatus = "The settlement date must be on or after each loan it offsets."
+            case .paymentBeforeLoanStart:
+                lastActionStatus = "The settlement date must be on or after each loan it pays."
+            case .exceedsRemaining:
+                lastActionStatus = "The settlement exceeds the remaining loans."
+            default:
+                lastActionStatus = "The settlement could not be planned."
+            }
+            return false
+        }
 
         var updated = data
         let settlementID = UUID()
-        while offsetRemaining > 0 {
-            let offset = min(lentRemaining, borrowedRemaining)
-            guard offset > 0,
-                  lentIndex < lentLoans.count,
-                  borrowedIndex < borrowedLoans.count,
-                  let currentLentIndex = updated.loans.firstIndex(where: { $0.id == lentLoans[lentIndex].id }),
-                  let currentBorrowedIndex = updated.loans.firstIndex(where: { $0.id == borrowedLoans[borrowedIndex].id }) else {
+        for step in plan.offsets {
+            guard let lentID = UUID(uuidString: step.lentLoanId),
+                  let borrowedID = UUID(uuidString: step.borrowedLoanId),
+                  let currentLentIndex = updated.loans.firstIndex(where: { $0.id == lentID }),
+                  let currentBorrowedIndex = updated.loans.firstIndex(where: { $0.id == borrowedID }) else {
                 lastActionStatus = "The reciprocal loan balances could not be offset."
                 return false
             }
-            guard settlementDay >= calendar.startOfDay(for: lentLoans[lentIndex].startedAt),
-                  settlementDay >= calendar.startOfDay(for: borrowedLoans[borrowedIndex].startedAt) else {
-                lastActionStatus = "The settlement date must be on or after each loan it offsets."
-                return false
-            }
-            let offsetAmount = Money(currency: firstLoan.currency, minorUnits: offset)
+            let offsetAmount = Money(currency: firstLoan.currency, minorUnits: step.minorUnits)
             updated.loans[currentLentIndex].payments.append(
                 LoanPayment(date: date, amount: offsetAmount, settlementID: settlementID)
             )
             updated.loans[currentBorrowedIndex].payments.append(
                 LoanPayment(date: date, amount: offsetAmount, settlementID: settlementID)
             )
-            offsetRemaining -= offset
-            lentRemaining -= offset
-            borrowedRemaining -= offset
-            if lentRemaining == 0 {
-                lentIndex += 1
-                lentRemaining = lentIndex < lentLoans.count
-                    ? lentLoans[lentIndex].outstandingAmount.minorUnits
-                    : 0
-            }
-            if borrowedRemaining == 0 {
-                borrowedIndex += 1
-                borrowedRemaining = borrowedIndex < borrowedLoans.count
-                    ? borrowedLoans[borrowedIndex].outstandingAmount.minorUnits
-                    : 0
-            }
         }
 
-        let settlementDirection: LoanDirection = netBalance > 0 ? .lent : .borrowed
-        let cashLoans = orderedLoans.filter { $0.direction == settlementDirection }
-        var cashLoanIndex = 0
-        for split in accountSplits {
-            var splitRemaining = split.money.minorUnits
-            while splitRemaining > 0 {
-                while cashLoanIndex < cashLoans.count,
-                      let currentIndex = updated.loans.firstIndex(where: { $0.id == cashLoans[cashLoanIndex].id }),
-                      updated.loans[currentIndex].outstandingAmount.minorUnits == 0 {
-                    cashLoanIndex += 1
-                }
-                guard cashLoanIndex < cashLoans.count,
-                      let loanIndex = updated.loans.firstIndex(where: { $0.id == cashLoans[cashLoanIndex].id }) else {
-                    lastActionStatus = "The settlement exceeds the remaining loans."
-                    return false
-                }
-
-                let loan = updated.loans[loanIndex]
-                guard settlementDay >= calendar.startOfDay(for: loan.startedAt) else {
-                    lastActionStatus = "The settlement date must be on or after each loan it pays."
-                    return false
-                }
-                let applied = min(splitRemaining, loan.outstandingAmount.minorUnits)
-                let amount = Money(currency: loan.currency, minorUnits: applied)
-                let paymentID = UUID()
-                let transactionID = UUID()
-                let movement = MoneyMovement(
-                    accountID: split.accountID,
-                    money: Money(currency: split.money.currency, minorUnits: applied)
-                )
-                let transaction = LedgerTransaction(
-                    id: transactionID,
-                    date: date,
-                    note: "Settlement with \(firstLoan.counterparty)",
-                    kind: .transfer,
-                    categoryID: nil,
-                    outflows: loan.direction == .borrowed ? [movement] : [],
-                    inflows: loan.direction == .lent ? [movement] : [],
-                    loanID: loan.id,
-                    loanPaymentID: paymentID,
-                    loanActivity: .payment,
-                    loanPrincipalAmount: amount
-                )
-                updated.loans[loanIndex].payments.append(
-                    LoanPayment(
-                        id: paymentID,
-                        date: date,
-                        amount: amount,
-                        transactionID: transactionID,
-                        settlementID: settlementID
-                    )
-                )
-                updated.transactions.append(transaction)
-                splitRemaining -= applied
+        for step in plan.cashPayments {
+            guard let loanID = UUID(uuidString: step.loanId),
+                  let accountID = UUID(uuidString: step.accountId),
+                  let loanIndex = updated.loans.firstIndex(where: { $0.id == loanID }) else {
+                lastActionStatus = "The settlement exceeds the remaining loans."
+                return false
             }
+            let loan = updated.loans[loanIndex]
+            let amount = Money(currency: loan.currency, minorUnits: step.minorUnits)
+            let paymentID = UUID()
+            let transactionID = UUID()
+            let movement = MoneyMovement(accountID: accountID, money: amount)
+            let transaction = LedgerTransaction(
+                id: transactionID,
+                date: date,
+                note: "Settlement with \(firstLoan.counterparty)",
+                kind: .transfer,
+                categoryID: nil,
+                outflows: loan.direction == .borrowed ? [movement] : [],
+                inflows: loan.direction == .lent ? [movement] : [],
+                loanID: loan.id,
+                loanPaymentID: paymentID,
+                loanActivity: .payment,
+                loanPrincipalAmount: amount
+            )
+            updated.loans[loanIndex].payments.append(
+                LoanPayment(
+                    id: paymentID,
+                    date: date,
+                    amount: amount,
+                    transactionID: transactionID,
+                    settlementID: settlementID
+                )
+            )
+            updated.transactions.append(transaction)
         }
 
         guard FinanceDataValidator.validate(updated) == nil else {
@@ -1701,25 +1674,7 @@ final class LedgerStore: ObservableObject {
     }
 
     func exchangeRate(base: LedgerCurrency, quote: LedgerCurrency) -> ExchangeRate? {
-        guard base != quote else { return nil }
-
-        if let exact = data.exchangeRates.first(where: {
-            $0.baseCurrency == base && $0.quoteCurrency == quote
-        }) {
-            return exact
-        }
-
-        guard let reverse = data.exchangeRates.first(where: {
-            $0.baseCurrency == quote && $0.quoteCurrency == base
-        }), reverse.quoteUnitsPerBaseUnit > 0 else {
-            return nil
-        }
-
-        return ExchangeRate(
-            baseCurrency: base,
-            quoteCurrency: quote,
-            quoteUnitsPerBaseUnit: Decimal(1) / reverse.quoteUnitsPerBaseUnit
-        )
+        financeStoredExchangeRate(base: base, quote: quote, in: data.exchangeRates)
     }
 
     @discardableResult

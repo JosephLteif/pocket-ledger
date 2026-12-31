@@ -45,4 +45,18 @@ class LedgerConversionTest {
         val largeLbp = 1_500_000_000L
         assertEquals(1_675_978L, LedgerConversion.convertMinorUnits(largeLbp, "LBP", "USD", highPrecision))
     }
+
+    @Test
+    fun findRateResolvesDirectReverseAndMissingPairs() {
+        val rates = listOf(ExchangeRateSpec("USD", "LBP", "89500"), ExchangeRateSpec("EUR", "USD", "1.25"))
+        assertNull(LedgerConversion.findRate("USD", "USD", rates))
+        assertNull(LedgerConversion.findRate("EUR", "LBP", rates))
+        assertEquals(
+            ResolvedExchangeRate("USD", "LBP", "89500", isInverted = false),
+            LedgerConversion.findRate("USD", "LBP", rates),
+        )
+        val inverted = LedgerConversion.findRate("USD", "EUR", rates)
+        assertEquals(ResolvedExchangeRate("USD", "EUR", "0.8", isInverted = true), inverted)
+        assertNull(LedgerConversion.findRate("USD", "EUR", listOf(ExchangeRateSpec("EUR", "USD", "0"))))
+    }
 }

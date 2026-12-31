@@ -22,10 +22,6 @@ enum NotificationService {
         ) ?? .oneDayBefore
     }
 
-    static func setGlobalReminderTiming(_ timing: ScheduledReminderTiming) {
-        UserDefaults.standard.set(timing.rawValue, forKey: globalReminderKey)
-    }
-
     static func enableDailyTransactionReminder(minutesAfterMidnight: Int) async throws {
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()

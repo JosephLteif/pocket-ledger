@@ -66,6 +66,45 @@ data class LoanSavedExchangeRate(
 
 data class LoanConversionResult(val minorUnits: Long, val rateId: String?)
 
+data class SettlementLoanInput(
+    val id: String,
+    val isLent: Boolean,
+    val outstandingMinorUnits: Long,
+    val startedAtDayEpochSeconds: Long,
+)
+
+data class SettlementSplitInput(
+    val accountId: String,
+    val minorUnits: Long,
+)
+
+data class SettlementOffsetStep(
+    val lentLoanId: String,
+    val borrowedLoanId: String,
+    val minorUnits: Long,
+)
+
+data class SettlementCashStep(
+    val loanId: String,
+    val accountId: String,
+    val isLent: Boolean,
+    val minorUnits: Long,
+)
+
+enum class SettlementPlanError {
+    ZERO_NET_BALANCE,
+    INVALID_SPLIT_AMOUNT,
+    OFFSET_BEFORE_LOAN_START,
+    PAYMENT_BEFORE_LOAN_START,
+    EXCEEDS_REMAINING,
+}
+
+data class PersonSettlementPlan(
+    val offsets: List<SettlementOffsetStep>,
+    val cashPayments: List<SettlementCashStep>,
+    val error: SettlementPlanError? = null,
+)
+
 object LedgerLoanOperations {
     fun addContact(
         contact: LoanOperationContact,
@@ -309,6 +348,90 @@ object LedgerLoanOperations {
         left.year != right.year -> left.year.compareTo(right.year)
         left.month != right.month -> left.month.compareTo(right.month)
         else -> left.day.compareTo(right.day)
+    }
+
+    fun planPersonSettlement(
+        orderedLoans: List<SettlementLoanInput>,
+        splits: List<SettlementSplitInput>,
+        settlementDayEpochSeconds: Long,
+    ): PersonSettlementPlan {
+        val netBalance = orderedLoans.fold(0L) { total, loan ->
+            total + if (loan.isLent) loan.outstandingMinorUnits else -loan.outstandingMinorUnits
+        }
+        val splitTotal = splits.fold(0L) { total, split -> total + split.minorUnits }
+        if (netBalance == 0L) return PersonSettlementPlan(emptyList(), emptyList(), SettlementPlanError.ZERO_NET_BALANCE)
+        if (splits.isEmpty() || splits.any { it.minorUnits <= 0L } || splitTotal > kotlin.math.abs(netBalance)) {
+            return PersonSettlementPlan(emptyList(), emptyList(), SettlementPlanError.INVALID_SPLIT_AMOUNT)
+        }
+        val remaining = orderedLoans.associate { it.id to it.outstandingMinorUnits }.toMutableMap()
+        val offsets = mutableListOf<SettlementOffsetStep>()
+        planReciprocalOffsets(orderedLoans, remaining, settlementDayEpochSeconds, offsets)?.let { error ->
+            return PersonSettlementPlan(emptyList(), emptyList(), error)
+        }
+        val cashPayments = mutableListOf<SettlementCashStep>()
+        planCashPayments(orderedLoans, remaining, splits, netBalance > 0L, settlementDayEpochSeconds, cashPayments)?.let { error ->
+            return PersonSettlementPlan(emptyList(), emptyList(), error)
+        }
+        return PersonSettlementPlan(offsets, cashPayments)
+    }
+
+    private fun planReciprocalOffsets(
+        orderedLoans: List<SettlementLoanInput>,
+        remaining: MutableMap<String, Long>,
+        settlementDayEpochSeconds: Long,
+        offsets: MutableList<SettlementOffsetStep>,
+    ): SettlementPlanError? {
+        val lent = orderedLoans.filter { it.isLent }
+        val borrowed = orderedLoans.filter { !it.isLent }
+        var li = 0
+        var bi = 0
+        while (li < lent.size && bi < borrowed.size) {
+            val lLoan = lent[li]
+            val bLoan = borrowed[bi]
+            val lRem = remaining[lLoan.id] ?: 0L
+            val bRem = remaining[bLoan.id] ?: 0L
+            if (lRem <= 0L) { li += 1; continue }
+            if (bRem <= 0L) { bi += 1; continue }
+            if (settlementDayEpochSeconds < lLoan.startedAtDayEpochSeconds ||
+                settlementDayEpochSeconds < bLoan.startedAtDayEpochSeconds
+            ) return SettlementPlanError.OFFSET_BEFORE_LOAN_START
+            val offset = minOf(lRem, bRem)
+            offsets.add(SettlementOffsetStep(lLoan.id, bLoan.id, offset))
+            remaining[lLoan.id] = lRem - offset
+            remaining[bLoan.id] = bRem - offset
+            if (lRem == offset) li += 1
+            if (bRem == offset) bi += 1
+        }
+        return null
+    }
+
+    private fun planCashPayments(
+        orderedLoans: List<SettlementLoanInput>,
+        remaining: MutableMap<String, Long>,
+        splits: List<SettlementSplitInput>,
+        settleLent: Boolean,
+        settlementDayEpochSeconds: Long,
+        cashPayments: MutableList<SettlementCashStep>,
+    ): SettlementPlanError? {
+        val cashLoans = orderedLoans.filter { it.isLent == settleLent }
+        var idx = 0
+        for (split in splits) {
+            var splitRem = split.minorUnits
+            while (splitRem > 0L) {
+                while (idx < cashLoans.size && (remaining[cashLoans[idx].id] ?: 0L) <= 0L) idx += 1
+                if (idx >= cashLoans.size) return SettlementPlanError.EXCEEDS_REMAINING
+                val loan = cashLoans[idx]
+                if (settlementDayEpochSeconds < loan.startedAtDayEpochSeconds) {
+                    return SettlementPlanError.PAYMENT_BEFORE_LOAN_START
+                }
+                val loanRem = remaining[loan.id] ?: 0L
+                val applied = minOf(splitRem, loanRem)
+                cashPayments.add(SettlementCashStep(loan.id, split.accountId, loan.isLent, applied))
+                remaining[loan.id] = loanRem - applied
+                splitRem -= applied
+            }
+        }
+        return null
     }
 
     private fun failure(

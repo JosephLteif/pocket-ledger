@@ -1483,6 +1483,32 @@ func financeConvertedMinorUnits(
     )?.int64Value
 }
 
+func financeStoredExchangeRate(
+    base: LedgerCurrency,
+    quote: LedgerCurrency,
+    in rates: [ExchangeRate]
+) -> ExchangeRate? {
+    let specs = rates.map {
+        ExchangeRateSpec(
+            baseCurrency: $0.baseCurrency.rawValue,
+            quoteCurrency: $0.quoteCurrency.rawValue,
+            quoteUnitsPerBaseUnit: NSDecimalNumber(decimal: $0.quoteUnitsPerBaseUnit).stringValue
+        )
+    }
+    guard let resolved = LedgerConversion.shared.findRate(
+        baseCurrency: base.rawValue,
+        quoteCurrency: quote.rawValue,
+        rates: specs
+    ), let decimal = Decimal(string: resolved.quoteUnitsPerBaseUnit), decimal > 0 else {
+        return nil
+    }
+    if !resolved.isInverted,
+       let exact = rates.first(where: { $0.baseCurrency == base && $0.quoteCurrency == quote }) {
+        return exact
+    }
+    return ExchangeRate(baseCurrency: base, quoteCurrency: quote, quoteUnitsPerBaseUnit: decimal)
+}
+
 func financeExpenseSplitRemainder(
     payment: Money,
     principal: Money,

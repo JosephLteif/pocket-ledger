@@ -8,7 +8,32 @@ data class ExchangeRateSpec(
     val quoteUnitsPerBaseUnit: String,
 )
 
+data class ResolvedExchangeRate(
+    val baseCurrency: String,
+    val quoteCurrency: String,
+    val quoteUnitsPerBaseUnit: String,
+    val isInverted: Boolean,
+)
+
 object LedgerConversion {
+    /** Finds a saved rate for [baseCurrency] -> [quoteCurrency], inverting a reverse pair if needed. */
+    fun findRate(
+        baseCurrency: String,
+        quoteCurrency: String,
+        rates: List<ExchangeRateSpec>,
+    ): ResolvedExchangeRate? {
+        if (baseCurrency == quoteCurrency) return null
+        rates.firstOrNull { it.baseCurrency == baseCurrency && it.quoteCurrency == quoteCurrency }?.let { exact ->
+            parsePositiveDecimal(exact.quoteUnitsPerBaseUnit) ?: return null
+            return ResolvedExchangeRate(baseCurrency, quoteCurrency, exact.quoteUnitsPerBaseUnit.trim(), false)
+        }
+        val reverse = rates.firstOrNull { it.baseCurrency == quoteCurrency && it.quoteCurrency == baseCurrency } ?: return null
+        val (num, den) = parsePositiveDecimal(reverse.quoteUnitsPerBaseUnit) ?: return null
+        val inverted = den.toDouble() / num.toDouble()
+        if (!inverted.isFinite() || inverted <= 0.0) return null
+        return ResolvedExchangeRate(baseCurrency, quoteCurrency, inverted.toString(), true)
+    }
+
     /** Converts minor units using exact rational decimal math with round-half-away-from-zero. */
     fun convertMinorUnits(
         minorUnits: Long,

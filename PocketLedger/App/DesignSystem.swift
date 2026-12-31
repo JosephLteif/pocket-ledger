@@ -91,11 +91,6 @@ enum PocketLedgerColorTheme: String, CaseIterable, Identifiable {
         }
     }
 
-    var previewColors: [Color] {
-        let palette = palette
-        return [palette.accent, palette.surfaceElevated, palette.background]
-    }
-
     fileprivate var palette: PocketLedgerPalette {
         switch self {
         case .clay:
@@ -223,8 +218,6 @@ enum PocketLedgerMotion {
 }
 
 enum PocketLedgerTheme {
-    // Reserved for a future return of user-selectable palettes.
-    static let colorThemeKey = "pocketLedger.colorTheme"
     static let appearanceModeKey = "pocketLedger.appearanceMode"
     static let balanceVisibilityKey = "pocketLedger.areBalancesRevealed"
 
@@ -255,8 +248,6 @@ enum PocketLedgerTheme {
     static var glassTint: Color { accent.opacity(0.10) }
 
     static let screenHorizontalPadding: CGFloat = 16
-    static let contentSpacing: CGFloat = 20
-    static let sectionSpacing: CGFloat = 12
     static let cardCornerRadius: CGFloat = 20
 }
 

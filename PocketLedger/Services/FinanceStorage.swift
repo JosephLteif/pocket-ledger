@@ -137,10 +137,6 @@ final class FinanceStorage {
         loadStatus == .corrupted
     }
 
-    var canStoreAttachments: Bool {
-        attachmentDirectory != nil
-    }
-
     @discardableResult
     func storeAttachment(_ data: Data, fileExtension: String) throws -> String {
         guard let attachmentDirectory else {
@@ -396,11 +392,6 @@ final class FinanceStorage {
         } catch {
             return false
         }
-    }
-
-    @discardableResult
-    func resetLedger() -> Bool {
-        save(.empty)
     }
 
     func balanceSnapshot() -> FinanceBalanceSnapshot {

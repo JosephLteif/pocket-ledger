@@ -2038,21 +2038,6 @@ private struct ImportWizardTransactionRow: View {
     }
 
     private func storedExchangeRate(from baseCurrency: LedgerCurrency, to quoteCurrency: LedgerCurrency) -> ExchangeRate? {
-        guard baseCurrency != quoteCurrency else { return nil }
-        if let exact = exchangeRates.first(where: {
-            $0.baseCurrency == baseCurrency && $0.quoteCurrency == quoteCurrency
-        }) {
-            return exact
-        }
-        guard let reverse = exchangeRates.first(where: {
-            $0.baseCurrency == quoteCurrency && $0.quoteCurrency == baseCurrency
-        }), reverse.quoteUnitsPerBaseUnit > 0 else {
-            return nil
-        }
-        return ExchangeRate(
-            baseCurrency: baseCurrency,
-            quoteCurrency: quoteCurrency,
-            quoteUnitsPerBaseUnit: Decimal(1) / reverse.quoteUnitsPerBaseUnit
-        )
+        financeStoredExchangeRate(base: baseCurrency, quote: quoteCurrency, in: exchangeRates)
     }
 }

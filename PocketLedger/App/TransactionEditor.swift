@@ -1308,10 +1308,6 @@ struct TransactionEditor: View {
         }
     }
 
-    private var selectedCategoryPath: String {
-        categoryID.map { store.categoryPath(for: $0) } ?? "Uncategorized"
-    }
-
     private func beginReplacingAttachment(_ attachment: LedgerAttachment) {
         replacingAttachmentID = attachment.id
         isShowingAttachmentImporter = true

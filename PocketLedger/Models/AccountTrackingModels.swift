@@ -5,7 +5,6 @@ enum PreciousMetal: String, Codable, CaseIterable, Identifiable, Sendable {
     case gold, silver
     var id: String { rawValue }
     var displayName: String { rawValue.capitalized }
-    var apiSymbol: String { LedgerMetalQuotes.shared.symbolForMetal(metal: rawValue) ?? rawValue.uppercased() }
 }
 
 enum PhysicalAssetSubtype: String, Codable, CaseIterable, Identifiable, Sendable {

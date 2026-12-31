@@ -142,6 +142,58 @@ class LedgerLoanOperationsTest {
         assertNull(LedgerLoanOperations.convertWithSavedRates(1_000, "EUR", "LBP", rates))
     }
 
+    @Test
+    fun planPersonSettlementOffsetsReciprocalLoansThenAllocatesCashSplitsFifo() {
+        val loans = listOf(
+            SettlementLoanInput("lent-1", isLent = true, outstandingMinorUnits = 600L, startedAtDayEpochSeconds = 100L),
+            SettlementLoanInput("borrowed-1", isLent = false, outstandingMinorUnits = 400L, startedAtDayEpochSeconds = 100L),
+            SettlementLoanInput("lent-2", isLent = true, outstandingMinorUnits = 500L, startedAtDayEpochSeconds = 200L),
+        )
+        val splits = listOf(
+            SettlementSplitInput("cash", 300L),
+            SettlementSplitInput("bank", 400L),
+        )
+        val plan = LedgerLoanOperations.planPersonSettlement(loans, splits, settlementDayEpochSeconds = 300L)
+
+        assertNull(plan.error)
+        assertEquals(listOf(SettlementOffsetStep("lent-1", "borrowed-1", 400L)), plan.offsets)
+        assertEquals(
+            listOf(
+                SettlementCashStep("lent-1", "cash", isLent = true, minorUnits = 200L),
+                SettlementCashStep("lent-2", "cash", isLent = true, minorUnits = 100L),
+                SettlementCashStep("lent-2", "bank", isLent = true, minorUnits = 400L),
+            ),
+            plan.cashPayments,
+        )
+    }
+
+    @Test
+    fun planPersonSettlementRejectsInvalidDatesAndAmounts() {
+        val loans = listOf(
+            SettlementLoanInput("lent-1", isLent = true, outstandingMinorUnits = 500L, startedAtDayEpochSeconds = 200L),
+            SettlementLoanInput("borrowed-1", isLent = false, outstandingMinorUnits = 200L, startedAtDayEpochSeconds = 100L),
+        )
+        assertEquals(
+            SettlementPlanError.OFFSET_BEFORE_LOAN_START,
+            LedgerLoanOperations.planPersonSettlement(loans, listOf(SettlementSplitInput("cash", 100L)), 150L).error,
+        )
+        assertEquals(
+            SettlementPlanError.INVALID_SPLIT_AMOUNT,
+            LedgerLoanOperations.planPersonSettlement(loans, listOf(SettlementSplitInput("cash", 400L)), 300L).error,
+        )
+        assertEquals(
+            SettlementPlanError.ZERO_NET_BALANCE,
+            LedgerLoanOperations.planPersonSettlement(
+                listOf(
+                    SettlementLoanInput("a", true, 200L, 100L),
+                    SettlementLoanInput("b", false, 200L, 100L),
+                ),
+                listOf(SettlementSplitInput("cash", 100L)),
+                300L,
+            ).error,
+        )
+    }
+
     private fun status(
         settled: Long = 0L,
         due: CalendarDate? = null,
